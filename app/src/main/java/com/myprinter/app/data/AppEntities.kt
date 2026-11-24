@@ -26,7 +26,7 @@ data class SavedPrinterEntity(
     val defaultColor: Boolean = true,
     val defaultDuplex: Boolean = false,
     val defaultPrintQuality: Int = 4, // 3=Draft, 4=Normal, 5=Best
-    val defaultScanDpi: Int = 300,
+    val defaultScanDpi: Int = 150,
     val defaultScanColor: String = "COLOR",
     // Cached ink levels so UI shows last known supply status even when printer sleeps
     val cachedBlackInkLevel: Int = -1,

@@ -72,11 +72,16 @@ object DocumentProcessor {
         return File(context.cacheDir, "scan_pages").apply { mkdirs() }
     }
 
-    fun saveTempBitmap(context: Context, bitmap: Bitmap): EditableScanPage {
+    fun allocateTempScanFile(context: Context): Pair<String, File> {
         val id = "${System.currentTimeMillis()}_${(1000..9999).random()}"
         val file = File(tempPagesDirectory(context), "page_$id.jpg")
+        return id to file
+    }
+
+    fun saveTempBitmap(context: Context, bitmap: Bitmap): EditableScanPage {
+        val (id, file) = allocateTempScanFile(context)
         FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
         }
         return EditableScanPage(id = id, rawFilePath = file.absolutePath)
     }
@@ -216,8 +221,9 @@ object DocumentProcessor {
                     pdfDoc.finishPage(pdfPage)
                 }
             } else {
+                val targetDim = if (enableOcr) 2000 else 1650
                 for (scanPage in pages) {
-                    val bmp = loadProcessedPageBitmap(scanPage, maxDimension = 2200) ?: continue
+                    val bmp = loadProcessedPageBitmap(scanPage, maxDimension = targetDim) ?: continue
                     outputPageNumber++
                     val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, outputPageNumber).create()
                     val pdfPage = pdfDoc.startPage(pageInfo)

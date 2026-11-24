@@ -641,7 +641,7 @@ fun PrinterSettingsScreen(
 
                         Text("Default Scanner Resolution", style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(150, 300, 600).forEach { dpi ->
+                            listOf(150, 200, 300, 600).forEach { dpi ->
                                 FilterChip(
                                     selected = defaultScanDpi == dpi,
                                     onClick = { defaultScanDpi = dpi },

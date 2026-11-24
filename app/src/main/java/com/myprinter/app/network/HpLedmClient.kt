@@ -1,6 +1,10 @@
 package com.myprinter.app.network
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
@@ -16,20 +20,21 @@ data class HpDeviceDetails(
 )
 
 /**
- * Queries HP's Embedded Web Server (LEDM XML) endpoints (/DevMgmt/...) when talking to HP printers
- * such as HP DeskJet 2700 All-in-One series, providing exact ink levels, Product Number (e.g. 5AR83B),
- * and Serial Number parity with the HP Smart app. Gracefully returns null for non-HP printers.
+ * Queries HP's Embedded Web Server (LEDM XML) endpoints (/DevMgmt/...) in parallel with short timeouts.
  */
 class HpLedmClient(private val context: Context) {
 
-    fun fetchHpDetails(host: String): HpDeviceDetails? {
-        val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 2_500L, readTimeoutMs = 4_000L)
+    suspend fun fetchHpDetails(host: String): HpDeviceDetails? = withContext(Dispatchers.IO) {
+        val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 1_400L, readTimeoutMs = 2_500L)
 
-        val productXml = fetchUrl(client, "http://$host/DevMgmt/ProductConfigDyn.xml")
-        val consumableXml = fetchUrl(client, "http://$host/DevMgmt/ConsumableConfigDyn.xml")
-        val statusXml = fetchUrl(client, "http://$host/DevMgmt/ProductStatusDyn.xml")
+        val (productXml, consumableXml, statusXml) = coroutineScope {
+            val p = async { fetchUrl(client, "http://$host/DevMgmt/ProductConfigDyn.xml") }
+            val c = async { fetchUrl(client, "http://$host/DevMgmt/ConsumableConfigDyn.xml") }
+            val s = async { fetchUrl(client, "http://$host/DevMgmt/ProductStatusDyn.xml") }
+            Triple(p.await(), c.await(), s.await())
+        }
 
-        if (productXml == null && consumableXml == null) return null
+        if (productXml == null && consumableXml == null) return@withContext null
 
         var model = ""
         var productNum = ""
@@ -57,7 +62,7 @@ class HpLedmClient(private val context: Context) {
             }
         }
 
-        return HpDeviceDetails(
+        HpDeviceDetails(
             modelName = model,
             productNumber = productNum,
             serialNumber = serialNum,

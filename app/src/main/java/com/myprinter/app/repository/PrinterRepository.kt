@@ -31,6 +31,7 @@ import com.myprinter.app.pdf.GeneratedPdfResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -186,10 +187,17 @@ class PrinterRepository(private val context: Context) {
     suspend fun refreshPrinterStatus(printer: SavedPrinterEntity): LivePrinterState = withContext(Dispatchers.IO) {
         _liveState.value = _liveState.value.copy(isChecking = true)
 
-        val ippStatus = ippClient.queryPrinterStatus(printer.ipAddress, printer.ippPort, printer.ippPath, printer.useTls)
-            ?: ippClient.queryPrinterStatus(printer.ipAddress, printer.ippPort, printer.ippPath, !printer.useTls)
-        val hpDetails = hpClient.fetchHpDetails(printer.ipAddress)
-        val scanCaps = esclClient.discoverScannerEndpoint(printer.ipAddress, printer.esclPort, printer.esclPath)
+        val ippDeferred = async {
+            ippClient.queryPrinterStatus(printer.ipAddress, printer.ippPort, printer.ippPath, printer.useTls)
+                ?: ippClient.queryPrinterStatus(printer.ipAddress, printer.ippPort, printer.ippPath, !printer.useTls)
+        }
+        val hpDeferred = async { hpClient.fetchHpDetails(printer.ipAddress) }
+        val scanDeferred = async {
+            esclClient.discoverScannerEndpoint(printer.ipAddress, printer.esclPort, printer.esclPath)
+        }
+        val ippStatus = ippDeferred.await()
+        val hpDetails = hpDeferred.await()
+        val scanCaps = scanDeferred.await()
 
         val isOnline = ippStatus != null || hpDetails != null || scanCaps != null
         val mergedSupplies = when {
@@ -198,11 +206,20 @@ class PrinterRepository(private val context: Context) {
             else -> buildCachedSuppliesFallback(printer)
         }
 
-        // Persist updated ink levels + discovered serial/product numbers
+        // Persist updated ink levels + discovered eSCL scanner port/path + serial/product numbers
         val blackLvl = mergedSupplies.firstOrNull { !it.isTriColor && it.name.contains("black", true) }?.levelPercent
             ?: printer.cachedBlackInkLevel
         val colorLvl = mergedSupplies.firstOrNull { it.isTriColor || !it.name.contains("black", true) }?.levelPercent
             ?: printer.cachedColorInkLevel
+
+        val esclUri = scanCaps?.baseUrl?.let { runCatching { java.net.URI(it) }.getOrNull() }
+        val resolvedEsclPort = when {
+            esclUri != null && esclUri.port > 0 -> esclUri.port
+            esclUri?.scheme == "https" -> 443
+            esclUri?.scheme == "http" -> 80
+            else -> printer.esclPort
+        }
+        val resolvedEsclPath = esclUri?.rawPath?.trim('/')?.ifBlank { null } ?: printer.esclPath
 
         val updatedEntity = printer.copy(
             modelName = hpDetails?.modelName?.takeIf { it.isNotBlank() }
@@ -213,6 +230,8 @@ class PrinterRepository(private val context: Context) {
                 ?: printer.serialNumber,
             productNumber = hpDetails?.productNumber?.takeIf { it.isNotBlank() } ?: printer.productNumber,
             uuid = ippStatus?.uuid?.takeIf { it.isNotBlank() } ?: printer.uuid,
+            esclPort = resolvedEsclPort,
+            esclPath = resolvedEsclPath,
             supportsScan = scanCaps != null || printer.supportsScan,
             cachedBlackInkLevel = blackLvl,
             cachedColorInkLevel = colorLvl,
@@ -261,14 +280,15 @@ class PrinterRepository(private val context: Context) {
         printer: SavedPrinterEntity,
         settings: ScanSettings
     ): ScanOutcome = withContext(Dispatchers.IO) {
-        val caps = _liveState.value.scannerCapabilities
-            ?.takeIf { it.baseUrl.contains(printer.ipAddress) }
+        val caps = esclClient.getCachedCapabilities(printer.ipAddress)
+            ?: _liveState.value.scannerCapabilities?.takeIf { it.baseUrl.contains(printer.ipAddress) }
             ?: esclClient.discoverScannerEndpoint(printer.ipAddress, printer.esclPort, printer.esclPath)
             ?: return@withContext ScanOutcome.Error(
                 "Could not reach the scanner on ${printer.nickname} (${printer.ipAddress}). Ensure the printer is awake and on the same Wi-Fi network."
             )
 
-        esclClient.scanSinglePage(caps, settings)
+        val (_, destFile) = DocumentProcessor.allocateTempScanFile(context)
+        esclClient.scanSinglePageToFile(caps, settings, destFile)
     }
 
     suspend fun saveGeneratedScanPdf(

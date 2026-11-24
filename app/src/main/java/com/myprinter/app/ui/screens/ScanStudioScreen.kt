@@ -114,7 +114,7 @@ fun ScanStudioScreen(
     LaunchedEffect(currentPage) {
         previewBitmap = if (currentPage != null) {
             withContext(Dispatchers.IO) {
-                DocumentProcessor.loadProcessedPageBitmap(currentPage, maxDimension = 1200)
+                DocumentProcessor.loadProcessedPageBitmap(currentPage, maxDimension = 960)
             }
         } else null
     }
@@ -196,11 +196,11 @@ fun ScanStudioScreen(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(150, 300, 600).forEach { dpiVal ->
+                            listOf(150, 200, 300, 600).forEach { dpiVal ->
                                 FilterChip(
                                     selected = state.dpi == dpiVal,
                                     onClick = { onUpdateState { it.copy(dpi = dpiVal) } },
-                                    label = { Text("$dpiVal DPI") }
+                                    label = { Text(if (dpiVal == 150) "150 DPI (Fast)" else "$dpiVal DPI") }
                                 )
                             }
                             listOf(ScanPaperSize.A4, ScanPaperSize.LETTER, ScanPaperSize.PHOTO_4X6).forEach { ps ->

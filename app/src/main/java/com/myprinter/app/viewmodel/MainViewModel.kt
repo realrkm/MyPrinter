@@ -46,9 +46,9 @@ data class ScanStudioUiState(
     val selectedPageIndex: Int = 0,
     val source: ScanSource = ScanSource.PLATEN,
     val colorMode: ScanColorMode = ScanColorMode.COLOR,
-    val dpi: Int = 300,
+    val dpi: Int = 150,
     val paperSize: ScanPaperSize = ScanPaperSize.A4,
-    val enableOcr: Boolean = true,
+    val enableOcr: Boolean = false,
     val idCardTwoSidedMode: Boolean = false,
     val autoPrintCopyMode: Boolean = false,
     val autoShareAfterSave: Boolean = false,
@@ -208,13 +208,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoShare: Boolean = false,
         presetColor: ScanColorMode? = null,
         presetDpi: Int? = null,
-        enableOcr: Boolean = true
+        enableOcr: Boolean = false
     ) {
         val p = activePrinter()
         val defColor = presetColor ?: runCatching {
             ScanColorMode.valueOf(p?.defaultScanColor ?: "COLOR")
         }.getOrDefault(ScanColorMode.COLOR)
-        val defDpi = presetDpi ?: (p?.defaultScanDpi ?: 300)
+        val defDpi = presetDpi ?: (p?.defaultScanDpi ?: 150)
 
         _scanStudio.value = ScanStudioUiState(
             colorMode = defColor,
@@ -254,16 +254,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             when (outcome) {
                 is ScanOutcome.Success -> {
-                    val savedPage = withContext(Dispatchers.IO) {
-                        val defaultFilter = if (state.colorMode == ScanColorMode.BLACK_AND_WHITE) {
-                            ScanFilter.BW_DOCUMENT
-                        } else {
-                            ScanFilter.ORIGINAL
-                        }
-                        val page = DocumentProcessor.saveTempBitmap(getApplication(), outcome.bitmap)
-                        outcome.bitmap.recycle()
-                        page.copy(filter = defaultFilter)
+                    val defaultFilter = if (state.colorMode == ScanColorMode.BLACK_AND_WHITE) {
+                        ScanFilter.BW_DOCUMENT
+                    } else {
+                        ScanFilter.ORIGINAL
                     }
+                    val savedPage = EditableScanPage(
+                        id = outcome.imageFile.nameWithoutExtension,
+                        rawFilePath = outcome.imageFile.absolutePath,
+                        filter = defaultFilter
+                    )
                     _scanStudio.update { cur ->
                         val updatedPages = cur.pages + savedPage
                         cur.copy(

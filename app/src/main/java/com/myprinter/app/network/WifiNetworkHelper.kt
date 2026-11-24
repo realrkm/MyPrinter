@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import java.net.Inet4Address
@@ -15,6 +16,7 @@ import java.security.cert.X509Certificate
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
@@ -29,8 +31,29 @@ data class WifiDiagnostics(
 
 object WifiNetworkHelper {
 
+    private val sharedPool = ConnectionPool(12, 2, TimeUnit.MINUTES)
+
+    @Volatile
+    private var cachedNetworkHandle: Long? = null
+
+    @Volatile
+    private var cachedBaseClient: OkHttpClient? = null
+
+    private val lanTrustManager = object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    private val lanSslContext: SSLContext by lazy {
+        SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(lanTrustManager), SecureRandom())
+        }
+    }
+
     fun findWifiNetwork(context: Context): Network? {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
         for (network in cm.allNetworks) {
             val caps = cm.getNetworkCapabilities(network) ?: continue
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
@@ -96,30 +119,39 @@ object WifiNetworkHelper {
         return false
     }
 
+    /**
+     * Reuses a shared HTTP/1.1 & TLS keep-alive ConnectionPool bound to the active Wi-Fi interface,
+     * eliminating repeated TCP/TLS handshakes across back-to-back scan and IPP requests.
+     */
     fun createLanHttpClient(
         context: Context,
-        connectTimeoutMs: Long = 5_000L,
+        connectTimeoutMs: Long = 3_000L,
         readTimeoutMs: Long = 60_000L
     ): OkHttpClient {
         val wifiNetwork = findWifiNetwork(context)
+        val handle = wifiNetwork?.networkHandle ?: -1L
 
-        // Printers on local LAN use self-signed certificates for IPPS (:631) and eSCL (:443)
-        val lanTrustManager = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        }
-        val sslContext = SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf<TrustManager>(lanTrustManager), SecureRandom())
+        val base = cachedBaseClient?.takeIf { cachedNetworkHandle == handle } ?: synchronized(this) {
+            cachedBaseClient?.takeIf { cachedNetworkHandle == handle } ?: buildBaseClient(wifiNetwork).also {
+                cachedNetworkHandle = handle
+                cachedBaseClient = it
+            }
         }
 
-        val builder = OkHttpClient.Builder()
+        return base.newBuilder()
             .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
-            .sslSocketFactory(sslContext.socketFactory, lanTrustManager)
+            .build()
+    }
+
+    private fun buildBaseClient(wifiNetwork: Network?): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectionPool(sharedPool)
+            .retryOnConnectionFailure(true)
+            .sslSocketFactory(lanSslContext.socketFactory, lanTrustManager)
             .hostnameVerifier { hostname, session ->
-                isLanHost(hostname) || javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
+                isLanHost(hostname) || HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
             }
 
         if (wifiNetwork != null) {
