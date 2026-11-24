@@ -47,7 +47,7 @@ data class ScanStudioUiState(
     val selectedPageIndex: Int = 0,
     val source: ScanSource = ScanSource.PLATEN,
     val colorMode: ScanColorMode = ScanColorMode.COLOR,
-    val dpi: Int = 150,
+    val dpi: Int = 600,
     val paperSize: ScanPaperSize = ScanPaperSize.A4,
     val enableOcr: Boolean = false,
     val idCardTwoSidedMode: Boolean = false,
@@ -71,7 +71,7 @@ data class PrintStudioUiState(
     val landscape: Boolean = false,
     val photoFillCrop: Boolean = false,
     val mediaSize: String = "iso_a4_210x297mm",
-    val quality: Int = 4,
+    val quality: Int = 5,
     val pageRangeInput: String = "", // empty = all pages, or e.g. "1-3, 5"
     val saveAsPrinterDefault: Boolean = false,
     val isLoadingFile: Boolean = false,
@@ -216,11 +216,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val defColor = presetColor ?: runCatching {
             ScanColorMode.valueOf(p?.defaultScanColor ?: "COLOR")
         }.getOrDefault(ScanColorMode.COLOR)
-        val defDpi = presetDpi ?: (p?.defaultScanDpi ?: 150)
+        val defDpi = presetDpi ?: (p?.defaultScanDpi ?: 600)
 
         _scanStudio.value = ScanStudioUiState(
             colorMode = defColor,
             dpi = defDpi,
+            paperSize = ScanPaperSize.A4,
             enableOcr = enableOcr,
             idCardTwoSidedMode = idCardMode,
             autoPrintCopyMode = copyMode,
@@ -413,7 +414,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             copies = 1,
                             color = state.colorMode == ScanColorMode.COLOR,
                             mediaSize = printer.defaultPaperSize,
-                            dpi = 150
+                            quality = printer.defaultPrintQuality,
+                            dpi = if (printer.defaultPrintQuality >= 5) 300 else 150
                         ),
                         jobTypeLabel = "COPY"
                     )
@@ -441,9 +443,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isPhotoMode = isPhoto,
             color = p?.defaultColor ?: true,
             duplex = if (isPhoto) false else (p?.defaultDuplex ?: false),
-            mediaSize = if (isPhoto) "na_index-4x6_4x6in" else (p?.defaultPaperSize ?: "iso_a4_210x297mm"),
-            quality = if (isPhoto) 5 else (p?.defaultPrintQuality ?: 4)
+            mediaSize = p?.defaultPaperSize ?: "iso_a4_210x297mm",
+            quality = p?.defaultPrintQuality ?: 5
         )
+    }
+
+    fun openBlankPrintStudio(isPhotoMode: Boolean) {
+        _printStudio.value = applyActivePrinterDefaultsToPrintStudio(isPhoto = isPhotoMode)
     }
 
     fun preparePrintFromPdfFile(file: File, title: String? = null) {

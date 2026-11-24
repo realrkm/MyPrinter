@@ -199,22 +199,11 @@ private fun MyPrinterRootApp(
                             navController.navigate("camera_capture")
                         },
                         onPrintDocumentClick = {
-                            viewModel.updatePrintStudioConfig {
-                                it.copy(isPhotoMode = false, pdfFile = null, photoBitmap = null, documentTitle = "")
-                            }
+                            viewModel.openBlankPrintStudio(isPhotoMode = false)
                             navController.navigate("print_preview")
                         },
                         onPrintPhotoClick = {
-                            viewModel.updatePrintStudioConfig {
-                                it.copy(
-                                    isPhotoMode = true,
-                                    pdfFile = null,
-                                    photoBitmap = null,
-                                    documentTitle = "",
-                                    mediaSize = "na_index-4x6_4x6in",
-                                    quality = 5
-                                )
-                            }
+                            viewModel.openBlankPrintStudio(isPhotoMode = true)
                             navController.navigate("print_preview")
                         },
                         onCopyClick = {

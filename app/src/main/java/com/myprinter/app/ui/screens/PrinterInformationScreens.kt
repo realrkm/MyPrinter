@@ -139,7 +139,7 @@ fun PrinterInformationMenuScreen(
                         style = MaterialTheme.typography.headlineSmall,
                         modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp)
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     PrinterInfoMenuRow(
                         title = "General",
@@ -147,7 +147,7 @@ fun PrinterInformationMenuScreen(
                         onClick = onOpenGeneral
                     )
                     HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.outlineVariant,
                         modifier = Modifier.padding(horizontal = 22.dp)
                     )
                     PrinterInfoMenuRow(
@@ -156,7 +156,7 @@ fun PrinterInformationMenuScreen(
                         onClick = onOpenNetwork
                     )
                     HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.outlineVariant,
                         modifier = Modifier.padding(horizontal = 22.dp)
                     )
                     PrinterInfoMenuRow(
@@ -276,7 +276,7 @@ fun PrinterGeneralInfoScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp)
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                             rows.forEach { (label, value) ->
                                 HpKeyValueRow(label = label, value = value)
@@ -349,7 +349,7 @@ fun PrinterNetworkInfoScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp)
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                             // Wireless Header + Toggle Status
                             Text(
@@ -358,7 +358,7 @@ fun PrinterNetworkInfoScreen(
                                 modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 14.dp)
                             )
                             HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(horizontal = 22.dp)
                             )
                             HpKeyValueRow(label = "Wireless", value = wirelessOn)
@@ -396,7 +396,7 @@ fun PrinterNetworkInfoScreen(
                                 modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 14.dp)
                             )
                             HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(horizontal = 22.dp)
                             )
                             HpKeyValueRow(label = "Status", value = ethernetStatus)
@@ -416,7 +416,7 @@ fun PrinterNetworkInfoScreen(
                                 modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 14.dp)
                             )
                             HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(horizontal = 22.dp)
                             )
                             HpKeyValueRow(label = "Status", value = wifiDirectStatus)
@@ -467,7 +467,7 @@ fun PrinterReportsScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp)
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                             Text(
                                 text = "Print our reports and printer information.",
@@ -476,7 +476,7 @@ fun PrinterReportsScreen(
                                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp)
                             )
                             HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(horizontal = 22.dp)
                             )
 
@@ -490,7 +490,7 @@ fun PrinterReportsScreen(
                                 )
                                 if (index < allReports.lastIndex) {
                                     HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outline,
+                                        color = MaterialTheme.colorScheme.outlineVariant,
                                         modifier = Modifier.padding(horizontal = 22.dp)
                                     )
                                 }

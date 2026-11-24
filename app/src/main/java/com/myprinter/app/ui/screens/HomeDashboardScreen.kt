@@ -262,7 +262,7 @@ fun HomeDashboardScreen(
                         title = "Print quality tools",
                         onClick = onPrintDiagnosticTestPage
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     HpActionRow(
                         icon = Icons.Outlined.Language,
                         title = "Printer web console (EWS)",
@@ -776,7 +776,7 @@ private fun HpSectionGroupCard(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 12.dp)
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             content()
         }
     }
@@ -836,7 +836,7 @@ private fun HpProductInformationCard(
             onCopy = { onCopyValue("Product number", printer.productNumber.ifBlank { printer.modelName }) }
         )
         HorizontalDivider(
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.outlineVariant,
             modifier = Modifier.padding(horizontal = 20.dp)
         )
         HpCopyRow(
@@ -845,7 +845,7 @@ private fun HpProductInformationCard(
             onCopy = { onCopyValue("Serial number", printer.serialNumber.ifBlank { printer.uuid }) }
         )
         HorizontalDivider(
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.outlineVariant,
             modifier = Modifier.padding(horizontal = 20.dp)
         )
         Column(
@@ -871,7 +871,7 @@ private fun HpProductInformationCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

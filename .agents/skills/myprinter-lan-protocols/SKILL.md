@@ -35,8 +35,8 @@ For exact XML paths, namespaces, and payload schemas verified on real HP DeskJet
 2. **Maintain Connection Pooling & Parallelism**:
    - Always obtain HTTP clients via `WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs, readTimeoutMs)` so calls reuse `sharedPool` and stay bound to the Wi-Fi interface even when mobile data is active.
    - Run independent status/capability endpoints concurrently with `coroutineScope { async { ... } }`.
-3. **Preserve Scanner Speed & Live Progressive Preview**:
-   - Keep `150 DPI` as the default Document scan resolution (`300+ DPI` slows CIS stepper motors by 2x–3x).
+3. **Default Print & Scan Preferences and Live Progressive Preview**:
+   - Default preferences across entities, ViewModel states, and protocol clients are **Paper Size `A4` (`iso_a4_210x297mm` / `ScanPaperSize.A4`)**, **Print Quality `Best` (`quality = 5`, `300 DPI` raster)**, and **Scanner Resolution `600 DPI`**. Keep `120_000L` `readTimeoutMs` on eSCL `/NextDocument` so full-page `600 DPI` CIS flatbed scans never time out.
    - Stream `/NextDocument` directly to `FileOutputStream` (`8 KB` non-blocking socket reads) while `ProgressiveScanDecoder` decodes partial Baseline Sequential JPEG strips on `Dispatchers.Default` (~110 ms cadence) so the UI reveals the scanned document continuously without stalling the printer's TCP window.
 4. **Dual-Path Print Pool Cancellation**:
    - When canceling jobs (`PrinterRepository.cancelPrinterPoolJob`), always abort any in-flight local `OkHttp` call (`ippClient.abortActiveTransfer()`), send IPP `Cancel-Job` (`0x0008`), **and** send `PUT /Jobs/JobList/{id}` (`<j:JobState>Canceled</j:JobState>`) for HP LEDM jobs.

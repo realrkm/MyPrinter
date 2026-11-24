@@ -89,6 +89,9 @@ class LanPrintService : PrintService() {
                     ipAddress = ip
                 )
 
+            val requestedDpi = attrs.resolution?.horizontalDpi ?: if (saved.defaultPrintQuality >= 5) 300 else 150
+            val requestedQuality = if (requestedDpi >= 300) 5 else saved.defaultPrintQuality
+
             val result = app.repository.printPdfFile(
                 printer = saved,
                 pdfFile = tempPdf,
@@ -99,7 +102,8 @@ class LanPrintService : PrintService() {
                     color = isColor,
                     duplex = isDuplex,
                     mediaSize = mediaKeyword,
-                    dpi = 150,
+                    quality = requestedQuality,
+                    dpi = requestedDpi,
                     landscape = landscape
                 ),
                 jobTypeLabel = "SYSTEM PRINT"

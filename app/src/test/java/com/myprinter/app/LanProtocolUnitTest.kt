@@ -1,7 +1,13 @@
 package com.myprinter.app
 
+import com.myprinter.app.data.SavedPrinterEntity
+import com.myprinter.app.network.PrintJobRequest
+import com.myprinter.app.network.ScanPaperSize
+import com.myprinter.app.network.ScanSettings
 import com.myprinter.app.network.WifiNetworkHelper
 import com.myprinter.app.pdf.ProgressiveScanDecoder
+import com.myprinter.app.viewmodel.PrintStudioUiState
+import com.myprinter.app.viewmodel.ScanStudioUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -44,5 +50,34 @@ class LanProtocolUnitTest {
         assertEquals(0x00, terminated[sample.size].toInt() and 0xFF)
         assertEquals(0xFF, terminated[sample.size + 1].toInt() and 0xFF)
         assertEquals(0xD9, terminated[sample.size + 2].toInt() and 0xFF)
+    }
+
+    @Test
+    fun defaultPreferences_useA4BestQualityAnd600Dpi() {
+        val printer = SavedPrinterEntity(
+            modelName = "HP DeskJet 2700",
+            discoveryName = "HP DeskJet 2700 series",
+            ipAddress = "192.168.100.15"
+        )
+        assertEquals("iso_a4_210x297mm", printer.defaultPaperSize)
+        assertEquals(5, printer.defaultPrintQuality)
+        assertEquals(600, printer.defaultScanDpi)
+
+        val scanSettings = ScanSettings()
+        assertEquals(ScanPaperSize.A4, scanSettings.paperSize)
+        assertEquals(600, scanSettings.dpi)
+
+        val scanUi = ScanStudioUiState()
+        assertEquals(ScanPaperSize.A4, scanUi.paperSize)
+        assertEquals(600, scanUi.dpi)
+
+        val printUi = PrintStudioUiState()
+        assertEquals("iso_a4_210x297mm", printUi.mediaSize)
+        assertEquals(5, printUi.quality)
+
+        val jobReq = PrintJobRequest(jobName = "Test")
+        assertEquals("iso_a4_210x297mm", jobReq.mediaSize)
+        assertEquals(5, jobReq.quality)
+        assertEquals(300, jobReq.dpi)
     }
 }

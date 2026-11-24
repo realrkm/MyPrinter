@@ -50,7 +50,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -78,6 +77,7 @@ import com.myprinter.app.data.ShortcutEntity
 import com.myprinter.app.network.WifiNetworkHelper
 import com.myprinter.app.pdf.DocumentProcessor
 import com.myprinter.app.ui.components.HpCircleIconButton
+import com.myprinter.app.ui.components.HpSwitch
 import com.myprinter.app.ui.theme.HpElectricBlue
 import com.myprinter.app.ui.theme.HpSubtitleBlue
 import kotlinx.coroutines.Dispatchers
@@ -501,7 +501,7 @@ fun ShortcutsScreen(
     if (showCreateDialog) {
         var title by remember { mutableStateOf("") }
         var colorMode by remember { mutableStateOf("COLOR") }
-        var dpi by remember { mutableIntStateOf(150) }
+        var dpi by remember { mutableIntStateOf(600) }
         var autoShare by remember { mutableStateOf(true) }
         var autoPrint by remember { mutableStateOf(false) }
         var ocr by remember { mutableStateOf(false) }
@@ -526,22 +526,25 @@ fun ShortcutsScreen(
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(150, 200, 300).forEach { d ->
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(150, 200, 300, 600).forEach { d ->
                             FilterChip(selected = dpi == d, onClick = { dpi = d }, label = { Text("$d DPI") })
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Auto-share PDF", Modifier.weight(1f))
-                        Switch(checked = autoShare, onCheckedChange = { autoShare = it })
+                        HpSwitch(checked = autoShare, onCheckedChange = { autoShare = it })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Auto-print copy", Modifier.weight(1f))
-                        Switch(checked = autoPrint, onCheckedChange = { autoPrint = it })
+                        HpSwitch(checked = autoPrint, onCheckedChange = { autoPrint = it })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Searchable OCR", Modifier.weight(1f))
-                        Switch(checked = ocr, onCheckedChange = { ocr = it })
+                        HpSwitch(checked = ocr, onCheckedChange = { ocr = it })
                     }
                 }
             },
@@ -917,12 +920,12 @@ fun PrinterSettingsScreen(
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Print in Color by default", Modifier.weight(1f))
-                                Switch(checked = defaultColor, onCheckedChange = { defaultColor = it })
+                                HpSwitch(checked = defaultColor, onCheckedChange = { defaultColor = it })
                             }
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Two-Sided (Duplex) by default", Modifier.weight(1f))
-                                Switch(checked = defaultDuplex, onCheckedChange = { defaultDuplex = it })
+                                HpSwitch(checked = defaultDuplex, onCheckedChange = { defaultDuplex = it })
                             }
 
                             Text("Default Print Quality", style = MaterialTheme.typography.bodySmall)

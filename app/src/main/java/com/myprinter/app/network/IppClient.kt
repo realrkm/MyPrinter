@@ -44,8 +44,8 @@ data class PrintJobRequest(
     val color: Boolean = true,
     val duplex: Boolean = false,
     val mediaSize: String = "iso_a4_210x297mm", // or na_letter_8.5x11in, na_index-4x6_4x6in
-    val quality: Int = 4, // 3=draft, 4=normal, 5=high
-    val dpi: Int = 150,
+    val quality: Int = 5, // 3=draft, 4=normal, 5=best
+    val dpi: Int = 300,
     val landscape: Boolean = false
 )
 

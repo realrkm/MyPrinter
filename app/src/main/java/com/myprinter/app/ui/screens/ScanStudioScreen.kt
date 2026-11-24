@@ -61,7 +61,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,6 +87,7 @@ import com.myprinter.app.pdf.DocumentProcessor
 import com.myprinter.app.pdf.ScanFilter
 import com.myprinter.app.ui.components.HpCircleIconButton
 import com.myprinter.app.ui.components.HpDockCircleButton
+import com.myprinter.app.ui.components.HpSwitch
 import com.myprinter.app.ui.theme.HpElectricBlue
 import com.myprinter.app.viewmodel.ScanStudioUiState
 import kotlinx.coroutines.Dispatchers
@@ -567,14 +567,14 @@ fun ScanStudioScreen(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Searchable PDF (Offline OCR)", modifier = Modifier.weight(1f))
-                        Switch(
+                        HpSwitch(
                             checked = state.enableOcr,
                             onCheckedChange = { v -> onUpdateState { it.copy(enableOcr = v) } }
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("2-Sided ID Card on 1 Page", modifier = Modifier.weight(1f))
-                        Switch(
+                        HpSwitch(
                             checked = state.idCardTwoSidedMode,
                             onCheckedChange = { v -> onUpdateState { it.copy(idCardTwoSidedMode = v) } }
                         )
@@ -650,7 +650,7 @@ fun ScanStudioScreen(
                         FilterChip(
                             selected = state.dpi == dpiVal,
                             onClick = { onUpdateState { it.copy(dpi = dpiVal) } },
-                            label = { Text(if (dpiVal == 150) "150 DPI (Fast)" else "$dpiVal DPI") }
+                            label = { Text("$dpiVal DPI") }
                         )
                     }
                     listOf(ScanPaperSize.A4, ScanPaperSize.LETTER, ScanPaperSize.PHOTO_4X6).forEach { ps ->
@@ -664,7 +664,7 @@ fun ScanStudioScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Searchable PDF (Offline OCR)", modifier = Modifier.weight(1f))
-                    Switch(
+                    HpSwitch(
                         checked = state.enableOcr,
                         onCheckedChange = { v -> onUpdateState { it.copy(enableOcr = v) } }
                     )
@@ -672,7 +672,7 @@ fun ScanStudioScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("2-Sided ID Card on 1 Page", modifier = Modifier.weight(1f))
-                    Switch(
+                    HpSwitch(
                         checked = state.idCardTwoSidedMode,
                         onCheckedChange = { v -> onUpdateState { it.copy(idCardTwoSidedMode = v) } }
                     )

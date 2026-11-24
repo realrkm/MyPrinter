@@ -22,14 +22,14 @@
 ### 3. High-Speed `Scan preview` Studio (`eSCL` & CameraX -> PDF)
 - **Fast Driverless LAN Scanning (`eSCL` / AirScan)**:
   - Races `:80`, `:8080`, and `:443` `/eSCL/ScannerCapabilities` in parallel with zero-latency in-memory capability caching.
-  - Defaults to **`150 DPI` (Fast Document)** with selectable `150`, `200`, `300`, and `600 DPI` modes across **Flatbed Glass** and **ADF Feeder** in Color, Grayscale, or Black & White.
+  - Defaults to **`600 DPI`** and **`A4`** with selectable `150`, `200`, `300`, and `600 DPI` modes across **Flatbed Glass** and **ADF Feeder** in Color, Grayscale, or Black & White.
   - **Live Progressive Flatbed Preview**: Concurrently inspects and decodes incoming Baseline Sequential JPEG chunks (`ProgressiveScanDecoder.kt`) every ~110 ms while streaming `/NextDocument` straight to disk—continuously revealing the scanned portion of the document top-to-bottom behind a moving scanner beam with mid-scan **Cancel** support.
 - **HP-Style `Scan preview` Workflow**:
   - Outlined `+ Add` (Printer Scan / CameraX Capture / Gallery Import), `Rotate`, and `DPI • Color` pills, `•••` page options circle (Crisp Color, Grayscale, High-Contrast B&W filters, margin crop, page reorder/delete), and bottom `Print` / `Share/Save` / `Shortcuts` action dock.
   - **2-Sided ID Card on 1 Page** layout composer and optional **100% Offline On-Device OCR** (Google ML Kit Text Recognition) embedding a selectable PDF text layer.
 
 ### 4. Universal `Print preview` & System-Wide Android `PrintService`
-- Supports **PDF**, **Images (`JPEG`, `PNG`, `WebP`)**, **Plain Text (`.txt`)**, and **HTML (`.html`)** with a framed paper-sheet preview and bottom drawer (`Printer`, `Copies`, `Paper Size`, `Color/B&W`, `Duplex`, `Landscape`, `Page Range`, `Photo Fit/Fill`).
+- Supports **PDF**, **Images (`JPEG`, `PNG`, `WebP`)**, **Plain Text (`.txt`)**, and **HTML (`.html`)** with a framed paper-sheet preview and bottom drawer (`Printer`, `Copies`, **`A4` default `Paper Size`**, **`Best` default `Print Quality`**, `Color/B&W`, `Duplex`, `Landscape`, `Page Range`, `Photo Fit/Fill`).
 - **Smart Format Negotiation**: Negotiates `image/jpeg`, `application/pdf`, spec-compliant **PWG 5102.4 (`image/pwg-raster` / `RaS2`)** (required by HP DeskJet 2700 and Mopria/AirPrint inkjets), and **Raw Port `9100`**.
 - **OS Integration**: Registers `MyPrinter LAN Print Service` (`android.printservice.PrintService`) plus `Share` / `Open With` intent filters so users can print directly from WhatsApp, Chrome, Gmail, or Office apps.
 
@@ -49,7 +49,7 @@ flowchart TD
     UI["HP-Styled Jetpack Compose UI + Bundled Sans-Serif Font"] --> VM["MainViewModel (StateFlow)"]
     SysPrint["Android System PrintService & Share Intents"] --> Repo["PrinterRepository"]
     VM --> Repo
-    Repo --> Room["Room Local DB v2 (Printers, Scanned PDFs, Jobs, Shortcuts)"]
+    Repo --> Room["Room Local DB v3 (Printers, Scanned PDFs, Jobs, Shortcuts)"]
     Repo --> Net["WifiNetworkHelper (Pooled Keep-Alive) & PrinterDiscoveryManager"]
     Repo --> IPP["IppClient + PwgRasterEncoder (Print, Get-Jobs, Cancel-Job)"]
     Repo --> ESCL["EsclScannerClient (Parallel Probe + Zero-Copy Disk Stream)"]

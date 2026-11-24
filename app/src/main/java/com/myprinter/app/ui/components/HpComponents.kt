@@ -7,7 +7,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -285,4 +289,60 @@ fun HpDockCircleButton(
             modifier = Modifier.size(22.dp)
         )
     }
+}
+
+/**
+ * High-contrast HP-styled toggle switch with clearly visible OFF track, border, and thumb
+ * against white cards, dialogs, and bottom sheets.
+ */
+@Composable
+fun HpSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = HpElectricBlue,
+            checkedBorderColor = HpElectricBlue,
+            uncheckedThumbColor = Color(0xFF474E63),
+            uncheckedTrackColor = Color(0xFFD5DAE8),
+            uncheckedBorderColor = Color(0xFF6B7388),
+            disabledCheckedThumbColor = Color.White.copy(alpha = 0.85f),
+            disabledCheckedTrackColor = HpElectricBlue.copy(alpha = 0.45f),
+            disabledCheckedBorderColor = HpElectricBlue.copy(alpha = 0.45f),
+            disabledUncheckedThumbColor = Color(0xFF8E95A8),
+            disabledUncheckedTrackColor = Color(0xFFE7EAF2),
+            disabledUncheckedBorderColor = Color(0xFFB5BCCF)
+        )
+    )
+}
+
+/**
+ * High-contrast HP-styled checkbox with clearly visible unchecked border against white surfaces.
+ */
+@Composable
+fun HpCheckbox(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Checkbox(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+        colors = CheckboxDefaults.colors(
+            checkedColor = HpElectricBlue,
+            checkmarkColor = Color.White,
+            uncheckedColor = Color(0xFF5A6278)
+        )
+    )
 }

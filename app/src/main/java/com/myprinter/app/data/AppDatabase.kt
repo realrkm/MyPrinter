@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PrintScanJobEntity::class,
         ShortcutEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -35,6 +35,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "UPDATE saved_printers SET defaultPaperSize = 'iso_a4_210x297mm', defaultPrintQuality = 5, defaultScanDpi = 600"
+                )
+                db.execSQL(
+                    "UPDATE shortcuts SET scanDpi = 600 WHERE actionType IN ('BW_PDF', 'SCAN_SHARE', 'ID_CARD_2SIDE', 'QUICK_COPY')"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -42,7 +53,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "myprinter_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
@@ -52,10 +63,10 @@ abstract class AppDatabase : RoomDatabase() {
         fun defaultShortcuts(): List<ShortcutEntity> = listOf(
             ShortcutEntity(
                 title = "1-Tap B&W PDF",
-                subtitle = "Fast high-contrast B&W document scan to PDF",
+                subtitle = "High-contrast 600 DPI B&W document scan to PDF",
                 actionType = "BW_PDF",
                 scanColorMode = "GRAYSCALE",
-                scanDpi = 150,
+                scanDpi = 600,
                 autoShare = false,
                 autoPrint = false,
                 enableOcr = false,
@@ -63,10 +74,10 @@ abstract class AppDatabase : RoomDatabase() {
             ),
             ShortcutEntity(
                 title = "Scan & Share",
-                subtitle = "Fast scan to PDF and open Share sheet",
+                subtitle = "600 DPI scan to PDF and open Share sheet",
                 actionType = "SCAN_SHARE",
                 scanColorMode = "COLOR",
-                scanDpi = 150,
+                scanDpi = 600,
                 autoShare = true,
                 autoPrint = false,
                 enableOcr = false,
@@ -77,7 +88,7 @@ abstract class AppDatabase : RoomDatabase() {
                 subtitle = "Scan front & back of ID onto a single A4 page",
                 actionType = "ID_CARD_2SIDE",
                 scanColorMode = "COLOR",
-                scanDpi = 200,
+                scanDpi = 600,
                 autoShare = false,
                 autoPrint = false,
                 enableOcr = false,
@@ -85,10 +96,10 @@ abstract class AppDatabase : RoomDatabase() {
             ),
             ShortcutEntity(
                 title = "Quick Copy",
-                subtitle = "Fast flatbed scan and immediately print 1 copy",
+                subtitle = "Flatbed scan and immediately print 1 Best-quality A4 copy",
                 actionType = "QUICK_COPY",
                 scanColorMode = "COLOR",
-                scanDpi = 150,
+                scanDpi = 600,
                 autoShare = false,
                 autoPrint = true,
                 enableOcr = false,

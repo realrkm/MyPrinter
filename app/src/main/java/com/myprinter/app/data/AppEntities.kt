@@ -25,8 +25,8 @@ data class SavedPrinterEntity(
     val defaultPaperSize: String = "iso_a4_210x297mm",
     val defaultColor: Boolean = true,
     val defaultDuplex: Boolean = false,
-    val defaultPrintQuality: Int = 4, // 3=Draft, 4=Normal, 5=Best
-    val defaultScanDpi: Int = 150,
+    val defaultPrintQuality: Int = 5, // 3=Draft, 4=Normal, 5=Best
+    val defaultScanDpi: Int = 600,
     val defaultScanColor: String = "COLOR",
     // Cached ink levels so UI shows last known supply status even when printer sleeps
     val cachedBlackInkLevel: Int = -1,
@@ -66,7 +66,7 @@ data class ShortcutEntity(
     val subtitle: String,
     val actionType: String, // BW_PDF, SCAN_SHARE, ID_CARD_2SIDE, QUICK_COPY, CUSTOM_SCAN
     val scanColorMode: String = "COLOR",
-    val scanDpi: Int = 300,
+    val scanDpi: Int = 600,
     val autoShare: Boolean = false,
     val autoPrint: Boolean = false,
     val enableOcr: Boolean = true,

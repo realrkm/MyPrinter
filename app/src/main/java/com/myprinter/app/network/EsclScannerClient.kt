@@ -32,7 +32,7 @@ data class ScannerCapabilities(
     val hasAdf: Boolean = false,
     val maxWidth300Dpi: Int = 2550,  // 8.5 in * 300
     val maxHeight300Dpi: Int = 3508, // 11.69 in * 300 (A4)
-    val supportedResolutions: List<Int> = listOf(150, 200, 300),
+    val supportedResolutions: List<Int> = listOf(150, 200, 300, 600),
     val supportedColorModes: List<String> = listOf("RGB24", "Grayscale8"),
     val scannerState: String = "Idle"
 )
@@ -59,7 +59,7 @@ enum class ScanPaperSize(val label: String, val widthInches: Double, val heightI
 data class ScanSettings(
     val source: ScanSource = ScanSource.PLATEN,
     val colorMode: ScanColorMode = ScanColorMode.COLOR,
-    val dpi: Int = 150,
+    val dpi: Int = 600,
     val paperSize: ScanPaperSize = ScanPaperSize.A4
 )
 
@@ -189,7 +189,7 @@ class EsclScannerClient(private val context: Context) {
             )
         )
 
-        val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 4_000L, readTimeoutMs = 90_000L)
+        val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 4_000L, readTimeoutMs = 120_000L)
 
         val actualDpi = capabilities.supportedResolutions
             .minByOrNull { kotlin.math.abs(it - settings.dpi) } ?: settings.dpi
@@ -509,7 +509,7 @@ class EsclScannerClient(private val context: Context) {
             hasAdf = hasAdf,
             maxWidth300Dpi = maxWidth,
             maxHeight300Dpi = maxHeight,
-            supportedResolutions = resolutions.sorted().ifEmpty { listOf(150, 200, 300) },
+            supportedResolutions = resolutions.sorted().ifEmpty { listOf(150, 200, 300, 600) },
             supportedColorModes = colorModes.toList().ifEmpty { listOf("RGB24", "Grayscale8") },
             scannerState = state
         )

@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,10 +34,10 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,7 +45,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,7 +65,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.myprinter.app.data.SavedPrinterEntity
 import com.myprinter.app.pdf.DocumentProcessor
+import com.myprinter.app.ui.components.HpCheckbox
 import com.myprinter.app.ui.components.HpCircleIconButton
+import com.myprinter.app.ui.components.HpSwitch
 import com.myprinter.app.ui.theme.HpElectricBlue
 import com.myprinter.app.ui.theme.HpStatusGreen
 import com.myprinter.app.ui.theme.HpTopCircleBg
@@ -335,7 +337,7 @@ fun PrintPreviewScreen(
                             )
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     // Row 2: Copies (- 1 +)
                     Row(
@@ -367,7 +369,7 @@ fun PrintPreviewScreen(
                             Icon(Icons.Default.Add, contentDescription = "Increase", modifier = Modifier.size(18.dp))
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     // Row 3: Paper Size (Letter / A4 >)
                     Box {
@@ -414,9 +416,14 @@ fun PrintPreviewScreen(
                             }
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                    // Row 4: Color & More Options
+                    // Row 4: Color, Quality & More Options
+                    val qualityLabel = when (state.quality) {
+                        3 -> "Draft"
+                        4 -> "Normal"
+                        else -> "Best"
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -431,6 +438,7 @@ fun PrintPreviewScreen(
                         )
                         Text(
                             text = (if (state.color) "Color" else "B&W") +
+                                " • $qualityLabel" +
                                 (if (state.duplex) " • 2-Sided" else "") +
                                 (if (state.landscape) " • Landscape" else ""),
                             style = MaterialTheme.typography.bodyMedium,
@@ -524,16 +532,29 @@ fun PrintPreviewScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Text("Print quality", style = MaterialTheme.typography.bodySmall)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(3 to "Draft", 4 to "Normal", 5 to "Best").forEach { (q, lbl) ->
+                            FilterChip(
+                                selected = state.quality == q,
+                                onClick = { onUpdateConfig { it.copy(quality = q) } },
+                                label = { Text(lbl) }
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Color printing", modifier = Modifier.weight(1f))
-                        Switch(
+                        HpSwitch(
                             checked = state.color,
                             onCheckedChange = { v -> onUpdateConfig { it.copy(color = v) } }
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Landscape orientation", modifier = Modifier.weight(1f))
-                        Switch(
+                        HpSwitch(
                             checked = state.landscape,
                             onCheckedChange = { v -> onUpdateConfig { it.copy(landscape = v) } }
                         )
@@ -541,7 +562,7 @@ fun PrintPreviewScreen(
                     if (state.isPhotoMode) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Fill page (crop borders)", modifier = Modifier.weight(1f))
-                            Switch(
+                            HpSwitch(
                                 checked = state.photoFillCrop,
                                 onCheckedChange = { v -> onUpdateConfig { it.copy(photoFillCrop = v) } }
                             )
@@ -549,7 +570,7 @@ fun PrintPreviewScreen(
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Two-sided (Duplex)", modifier = Modifier.weight(1f))
-                            Switch(
+                            HpSwitch(
                                 checked = state.duplex,
                                 onCheckedChange = { v -> onUpdateConfig { it.copy(duplex = v) } }
                             )
@@ -564,7 +585,7 @@ fun PrintPreviewScreen(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
+                            HpCheckbox(
                                 checked = state.saveAsPrinterDefault,
                                 onCheckedChange = { v -> onUpdateConfig { it.copy(saveAsPrinterDefault = v) } }
                             )

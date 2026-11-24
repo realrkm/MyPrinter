@@ -24,7 +24,7 @@ MyPrinter uses Jetpack Compose (Material 3) styled after the modern HP App UI, b
   - Primary accent: `HpElectricBlue` (`#3B5BFD`), subtitle accent: `HpSubtitleBlue` (`#3454D1`)
   - Top circular/pill navigation buttons: `HpTopCircleBg` (`#D8DAE5`)
   - Cards: `RoundedCornerShape(20.dp..26.dp)` with crisp `#FFFFFF` surface and `0.dp–1.dp` elevation
-  - Custom vector illustrations (`HpHeroPrinterIllustration`, `HpWifiSetupIllustration`, `HpCircleIconButton`, `HpDockCircleButton`) live in `ui/components/HpComponents.kt`.
+  - Custom vector illustrations and high-contrast controls (`HpHeroPrinterIllustration`, `HpWifiSetupIllustration`, `HpCircleIconButton`, `HpDockCircleButton`, `HpSwitch`, `HpCheckbox`) live in `ui/components/HpComponents.kt`. Always use `HpSwitch` and `HpCheckbox` instead of bare Material 3 `Switch`/`Checkbox` so `OFF` states remain crisp and clearly visible against `#FFFFFF` cards, sheets, and dialogs; use `MaterialTheme.colorScheme.outlineVariant` (`#E2E5F0`) for subtle hairline `HorizontalDivider`s and `outline` (`#6E758A`) for interactive control borders.
 - **System Bars & Screen Insets**:
   - Keep `WindowCompat.setDecorFitsSystemWindows(window, true)` in `MyPrinterTheme` and **do not** call `enableEdgeToEdge()` without full top/bottom inset padding—otherwise headers overlap the status bar clock/battery and content bleeds under 3-button Android navigation bars.
   - Top-level screens rendered inside `MainActivity`'s root `Scaffold` (`HomeDashboardScreen`, `ScannedDocumentsTabScreen`) must include `bottomPadding.calculateTopPadding()` and `bottomPadding.calculateBottomPadding() + 92.dp` (clearing the floating dual-tab pill).
@@ -41,7 +41,7 @@ MyPrinter uses Jetpack Compose (Material 3) styled after the modern HP App UI, b
 
 ## 3. Room Database Evolution (`AppDatabase.kt`)
 
-- Current schema version: `version = 2` (`myprinter_local.db`).
+- Current schema version: `version = 3` (`myprinter_local.db`), defaulting saved printers and shortcuts to `A4` (`iso_a4_210x297mm`), `Best` (`defaultPrintQuality = 5`), and `600 DPI` (`defaultScanDpi = 600`).
 - Whenever adding columns or changing defaults on `SavedPrinterEntity`, `ScannedDocumentEntity`, `PrintScanJobEntity`, or `ShortcutEntity`:
   1. Increment `version` in `@Database(...)`.
   2. Add an explicit `Migration(old, new)` to `.addMigrations(...)` so existing saved printers, nicknames, and scanned PDFs on the user's phone are preserved across installs.
