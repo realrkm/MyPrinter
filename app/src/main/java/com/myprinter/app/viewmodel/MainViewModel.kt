@@ -55,6 +55,7 @@ data class ScanStudioUiState(
     val autoShareAfterSave: Boolean = false,
     val documentTitle: String = "Scan_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()),
     val isScanningPage: Boolean = false,
+    val liveScanFrame: com.myprinter.app.pdf.LiveScanFrame? = null,
     val isBuildingPdf: Boolean = false
 )
 
@@ -243,7 +244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.isScanningPage) return
 
         viewModelScope.launch {
-            _scanStudio.update { it.copy(isScanningPage = true) }
+            _scanStudio.update { it.copy(isScanningPage = true, liveScanFrame = null) }
             val outcome = repo.scanPageFromPrinter(
                 printer = printer,
                 settings = ScanSettings(
@@ -251,7 +252,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     colorMode = state.colorMode,
                     dpi = state.dpi,
                     paperSize = state.paperSize
-                )
+                ),
+                onProgress = { frame ->
+                    _scanStudio.update { cur ->
+                        if (cur.isScanningPage) cur.copy(liveScanFrame = frame) else cur
+                    }
+                }
             )
             when (outcome) {
                 is ScanOutcome.Success -> {
@@ -269,6 +275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val updatedPages = cur.pages + savedPage
                         cur.copy(
                             isScanningPage = false,
+                            liveScanFrame = null,
                             pages = updatedPages,
                             selectedPageIndex = updatedPages.lastIndex
                         )
@@ -276,11 +283,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _toastEvents.tryEmit("Scanned page ${_scanStudio.value.pages.size}")
                 }
                 is ScanOutcome.Error -> {
-                    _scanStudio.update { it.copy(isScanningPage = false) }
+                    _scanStudio.update { it.copy(isScanningPage = false, liveScanFrame = null) }
                     _toastEvents.tryEmit(outcome.message)
                 }
             }
         }
+    }
+
+    fun cancelPrinterScan() {
+        repo.cancelActiveScan()
     }
 
     fun addCapturedBitmapToScanStudio(bitmap: Bitmap) {

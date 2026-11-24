@@ -520,7 +520,8 @@ class PrinterRepository(private val context: Context) {
 
     suspend fun scanPageFromPrinter(
         printer: SavedPrinterEntity,
-        settings: ScanSettings
+        settings: ScanSettings,
+        onProgress: (com.myprinter.app.pdf.LiveScanFrame) -> Unit = {}
     ): ScanOutcome = withContext(Dispatchers.IO) {
         val caps = esclClient.getCachedCapabilities(printer.ipAddress)
             ?: _liveState.value.scannerCapabilities?.takeIf { it.baseUrl.contains(printer.ipAddress) }
@@ -530,7 +531,11 @@ class PrinterRepository(private val context: Context) {
             )
 
         val (_, destFile) = DocumentProcessor.allocateTempScanFile(context)
-        esclClient.scanSinglePageToFile(caps, settings, destFile)
+        esclClient.scanSinglePageToFile(caps, settings, destFile, onProgress)
+    }
+
+    fun cancelActiveScan() {
+        esclClient.cancelActiveScan()
     }
 
     suspend fun saveGeneratedScanPdf(

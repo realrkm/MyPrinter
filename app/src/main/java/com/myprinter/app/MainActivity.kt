@@ -319,6 +319,7 @@ private fun MyPrinterRootApp(
                         state = scanState,
                         onUpdateState = { viewModel.updateScanStudioConfig(it) },
                         onScanFromPrinter = { viewModel.triggerPrinterScanPage() },
+                        onCancelScan = { viewModel.cancelPrinterScan() },
                         onOpenCamera = { navController.navigate("camera_capture") },
                         onImportImages = { viewModel.addGalleryImagesToScanStudio(it) },
                         onRotatePage = { viewModel.rotateSelectedScanPage() },

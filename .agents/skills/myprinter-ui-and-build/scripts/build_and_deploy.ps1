@@ -28,8 +28,20 @@ if (-not $SkipInstall) {
             $serial = ($devLines[0].ToString() -split "\s+")[0]
             Write-Output "Installing onto connected device $serial..."
             & $adb -s $serial logcat -c
-            & $adb -s $serial install -r $apkItem.FullName
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $installOut = & $adb -s $serial install -r $apkItem.FullName 2>&1
+            $installCode = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            Write-Output $installOut
+            if ($installCode -ne 0 -and ($installOut -join "`n") -match "INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
+                Write-Output "Signature mismatch with existing install; reinstalling cleanly..."
+                & $adb -s $serial uninstall com.myprinter.app
+                & $adb -s $serial install $apkItem.FullName
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } elseif ($installCode -ne 0) {
+                exit $installCode
+            }
             & $adb -s $serial shell am start -n com.myprinter.app/.MainActivity
             Start-Sleep -Seconds 3
             $crashes = & $adb -s $serial logcat -d AndroidRuntime:E *:S

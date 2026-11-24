@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -106,6 +108,7 @@ fun ScanStudioScreen(
     state: ScanStudioUiState,
     onUpdateState: ((ScanStudioUiState) -> ScanStudioUiState) -> Unit,
     onScanFromPrinter: () -> Unit,
+    onCancelScan: () -> Unit,
     onOpenCamera: () -> Unit,
     onImportImages: (List<Uri>) -> Unit,
     onRotatePage: () -> Unit,
@@ -275,22 +278,68 @@ fun ScanStudioScreen(
                 contentAlignment = Alignment.Center
             ) {
                 if (state.isScanningPage) {
-                    Card(
-                        shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    val liveFrame = state.liveScanFrame
+                    val sheetAspect = liveFrame?.pageAspectRatio
+                        ?: (state.paperSize.widthInches / state.paperSize.heightInches).toFloat()
+                    val rawProgress = (liveFrame?.progressFraction ?: 0.02f).coerceIn(0.01f, 0.99f)
+                    val smoothProgress by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = rawProgress,
+                        animationSpec = androidx.compose.animation.core.tween(durationMillis = 95),
+                        label = "scanBeamProgress"
+                    )
+
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Column(
-                            modifier = Modifier.padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        // Live Progressive Paper Stage: continuously reveals scanned top portion
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(color = HpElectricBlue)
-                            Spacer(Modifier.height(14.dp))
-                            Text("Scanning page at ${state.dpi} DPI...", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                activePrinter?.nickname ?: "Wi-Fi Scanner",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            LiveProgressivePaperSheet(
+                                stripBitmap = liveFrame?.stripBitmap,
+                                progressFraction = smoothProgress,
+                                aspectRatio = sheetAspect.coerceIn(0.5f, 1.6f)
                             )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        // Live Status + Cancel Pill below progressive sheet
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White,
+                            shadowElevation = 2.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = HpElectricBlue
+                                )
+                                val kbText = liveFrame?.bytesReceived?.takeIf { it > 0 }?.let { " (${it / 1024} KB)" }.orEmpty()
+                                Text(
+                                    text = (liveFrame?.statusMessage ?: "Warming up scanner (${state.dpi} DPI)...") + kbText,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                OutlinedButton(
+                                    onClick = onCancelScan,
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("Cancel", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 } else if (currentPage != null && previewBitmap != null) {
@@ -726,5 +775,60 @@ private fun HpDockActionColumn(
             style = MaterialTheme.typography.bodySmall,
             color = if (enabled) Color(0xFF222634) else Color(0xFFA5ABB8)
         )
+    }
+}
+
+@Composable
+private fun LiveProgressivePaperSheet(
+    stripBitmap: Bitmap?,
+    progressFraction: Float,
+    aspectRatio: Float
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxHeight()
+            .aspectRatio(aspectRatio, matchHeightConstraintsFirst = true)
+            .shadow(6.dp, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFFF6F7FB))
+            .border(1.dp, Color(0xFFDADEEB), RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top scanned portion revealed continuously as scanlines arrive from the flatbed
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(progressFraction.coerceIn(0.01f, 0.99f))
+                    .background(Color.White)
+            ) {
+                if (stripBitmap != null) {
+                    Image(
+                        bitmap = stripBitmap.asImageBitmap(),
+                        contentDescription = "Live scanned document strip",
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            // Glowing HP Electric Blue scanner light bar right along the active scan line
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(HpElectricBlue)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(20.dp)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(HpElectricBlue.copy(alpha = 0.24f), Color.Transparent)
+                        )
+                    )
+            )
+        }
     }
 }

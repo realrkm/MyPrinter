@@ -2,19 +2,26 @@ package com.myprinter.app.network
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import com.myprinter.app.pdf.LiveScanFrame
+import com.myprinter.app.pdf.ProgressiveScanDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.StringReader
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 data class ScannerCapabilities(
@@ -62,19 +69,41 @@ sealed class ScanOutcome {
 }
 
 /**
- * High-speed Mopria eSCL / Apple AirScan REST/XML Scanner Client (/eSCL/ endpoints).
- * Optimizations matching HP Smart:
- * 1. Parallel port probing (:80, :8080, :443) with in-memory capability caching (0 ms repeat lookup).
- * 2. Shared HTTP keep-alive socket pool.
- * 3. Zero-copy HTTP-to-disk JPEG streaming (no 35 MB RAM Bitmap decode/re-encode overhead).
+ * High-speed Mopria eSCL / Apple AirScan REST/XML Scanner Client (/eSCL/ endpoints)
+ * with real-time progressive flatbed scan preview and mid-scan cancellation.
  */
 class EsclScannerClient(private val context: Context) {
 
     companion object {
         private val capabilityCache = ConcurrentHashMap<String, ScannerCapabilities>()
+        private const val MAX_PREVIEW_BUFFER_BYTES = 24 * 1024 * 1024 // 24 MB cap
     }
 
+    @Volatile
+    private var activeDocumentCall: okhttp3.Call? = null
+
+    @Volatile
+    private var activeScanJobUrl: String? = null
+
+    private val cancelRequested = AtomicBoolean(false)
+
     fun getCachedCapabilities(host: String): ScannerCapabilities? = capabilityCache[host]
+
+    /**
+     * Immediately aborts an in-flight /NextDocument stream and sends DELETE to the printer's
+     * eSCL job URL so the physical scanner carriage stops and returns home.
+     */
+    fun cancelActiveScan() {
+        cancelRequested.set(true)
+        runCatching { activeDocumentCall?.cancel() }
+        val jobUrl = activeScanJobUrl
+        if (!jobUrl.isNullOrBlank()) {
+            Thread {
+                val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 2_000L, readTimeoutMs = 4_000L)
+                cleanupJobQuietly(client, jobUrl)
+            }.start()
+        }
+    }
 
     suspend fun discoverScannerEndpoint(
         host: String,
@@ -87,7 +116,6 @@ class EsclScannerClient(private val context: Context) {
         }
 
         val cleanRoot = (preferredPath ?: "eSCL").trim('/')
-        // Prioritize port 80 first (HP DeskJet / OfficeJet primary eSCL port), raced in parallel with 8080 & 443
         val candidates = buildList {
             if (preferredPort != null && preferredPort > 0) {
                 val scheme = if (preferredPort == 443) "https" else "http"
@@ -140,22 +168,41 @@ class EsclScannerClient(private val context: Context) {
 
     /**
      * Streams the scanned JPEG directly from the printer's /NextDocument HTTP socket to [destFile]
-     * without decoding or re-compressing pixels in memory.
+     * while concurrently decoding progressive top-to-bottom strips via [onProgress] so the user
+     * watches the flatbed scan appear continuously in real time.
      */
-    fun scanSinglePageToFile(
+    suspend fun scanSinglePageToFile(
         capabilities: ScannerCapabilities,
         settings: ScanSettings,
-        destFile: File
-    ): ScanOutcome {
-        val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 4_000L, readTimeoutMs = 75_000L)
+        destFile: File,
+        onProgress: (LiveScanFrame) -> Unit = {}
+    ): ScanOutcome = withContext(Dispatchers.IO) {
+        cancelRequested.set(false)
+        val defaultAspect = (settings.paperSize.widthInches / settings.paperSize.heightInches).toFloat()
+        onProgress(
+            LiveScanFrame(
+                stripBitmap = null,
+                progressFraction = 0.01f,
+                pageAspectRatio = defaultAspect,
+                bytesReceived = 0L,
+                statusMessage = "Warming up scanner lamp..."
+            )
+        )
+
+        val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 4_000L, readTimeoutMs = 90_000L)
 
         val actualDpi = capabilities.supportedResolutions
             .minByOrNull { kotlin.math.abs(it - settings.dpi) } ?: settings.dpi
+
+        // On HP DeskJet & Mopria scanners, 1-bit K1 only supports Raw streams, whereas Grayscale8
+        // streams standard baseline JPEG that we progressively render with high-contrast B&W filtering.
         val requestedColor = settings.colorMode.esclValue
         val actualColor = when {
+            requestedColor == "BlackAndWhite1" &&
+                (capabilities.supportedColorModes.isEmpty() || capabilities.supportedColorModes.any { it.equals("Grayscale8", true) }) ->
+                "Grayscale8"
             capabilities.supportedColorModes.isEmpty() -> requestedColor
             capabilities.supportedColorModes.any { it.equals(requestedColor, true) } -> requestedColor
-            requestedColor == "BlackAndWhite1" && capabilities.supportedColorModes.any { it.equals("Grayscale8", true) } -> "Grayscale8"
             else -> capabilities.supportedColorModes.first()
         }
 
@@ -179,68 +226,176 @@ class EsclScannerClient(private val context: Context) {
             .build()
 
         var jobUrl: String? = null
-        return try {
-            client.newCall(createJobReq).execute().use { resp ->
+        try {
+            val initCall = client.newCall(createJobReq)
+            activeDocumentCall = initCall
+            var initError: ScanOutcome.Error? = null
+            initCall.execute().use { resp ->
                 if (resp.code != 201 && !resp.isSuccessful) {
                     val reason = when (resp.code) {
                         409 -> "Scanner is busy or finishing previous job. Try again in a moment."
                         503 -> "Scanner unavailable — check scanner lid or paper feeder."
                         else -> "Scanner rejected scan request (HTTP ${resp.code})."
                     }
-                    return ScanOutcome.Error(reason)
+                    initError = ScanOutcome.Error(reason)
+                } else {
+                    val loc = resp.header("Location")
+                    if (loc == null) {
+                        initError = ScanOutcome.Error("Scanner accepted job but returned no Location header.")
+                    } else {
+                        jobUrl = resolveJobLocation(capabilities.baseUrl, loc)
+                    }
                 }
-                val loc = resp.header("Location")
-                    ?: return ScanOutcome.Error("Scanner accepted job but returned no Location header.")
-                jobUrl = resolveJobLocation(capabilities.baseUrl, loc)
             }
+            if (initError != null) return@withContext initError!!
 
             val resolvedJobUrl = jobUrl!!
+            activeScanJobUrl = resolvedJobUrl
             val nextDocUrl = "${resolvedJobUrl.trimEnd('/')}/NextDocument"
 
-            // Fast polling loop (300 ms backoff on 503 warm-up) + direct 64 KB buffered file stream
             var lastError = "Failed to retrieve scanned image."
             var keepPolling = true
             var attempt = 1
-            while (attempt <= 10 && keepPolling) {
+
+            while (attempt <= 12 && keepPolling && !cancelRequested.get()) {
                 val docReq = Request.Builder().url(nextDocUrl).get().build()
+                val docCall = client.newCall(docReq)
+                activeDocumentCall = docCall
                 var savedOk = false
-                client.newCall(docReq).execute().use { docResp ->
+
+                docCall.execute().use { docResp ->
                     if (docResp.isSuccessful) {
                         val body = docResp.body
                         if (body != null) {
-                            body.byteStream().use { input ->
-                                FileOutputStream(destFile).use { fos ->
-                                    input.copyTo(fos, bufferSize = 64 * 1024)
-                                }
-                            }
-                            if (destFile.length() > 128L && isValidImageFile(destFile)) {
+                            streamBodyWithProgressivePreview(
+                                inputStream = body.byteStream(),
+                                destFile = destFile,
+                                defaultAspect = defaultAspect,
+                                applyBwFilter = settings.colorMode == ScanColorMode.BLACK_AND_WHITE,
+                                onProgress = onProgress
+                            )
+                            if (!cancelRequested.get() && destFile.length() > 128L && isValidImageFile(destFile)) {
                                 savedOk = true
                                 keepPolling = false
                             } else {
                                 destFile.delete()
-                                lastError = "Scanner returned an unsupported document stream."
+                                lastError = if (cancelRequested.get()) "Scan canceled"
+                                else "Scanner returned an unsupported document stream."
                                 keepPolling = false
                             }
                         }
                     } else if (docResp.code == 503) {
-                        Thread.sleep(300L)
+                        onProgress(
+                            LiveScanFrame(
+                                stripBitmap = null,
+                                progressFraction = 0.02f,
+                                pageAspectRatio = defaultAspect,
+                                bytesReceived = 0L,
+                                statusMessage = "Calibrating flatbed lamp..."
+                            )
+                        )
+                        delay(280L)
                         lastError = "Scanner warming up..."
                     } else {
                         lastError = "Failed reading scanned page (HTTP ${docResp.code})."
                         keepPolling = false
                     }
                 }
+
                 if (savedOk) {
                     cleanupJobQuietly(client, resolvedJobUrl)
-                    return ScanOutcome.Success(destFile)
+                    return@withContext ScanOutcome.Success(destFile)
                 }
                 attempt++
             }
+
             cleanupJobQuietly(client, resolvedJobUrl)
-            ScanOutcome.Error(lastError)
+            if (cancelRequested.get()) {
+                destFile.delete()
+                ScanOutcome.Error("Scan canceled")
+            } else {
+                ScanOutcome.Error(lastError)
+            }
         } catch (e: Exception) {
             jobUrl?.let { cleanupJobQuietly(client, it) }
-            ScanOutcome.Error("Scanner connection interrupted: ${e.localizedMessage ?: "timeout"}")
+            destFile.delete()
+            if (cancelRequested.get()) {
+                ScanOutcome.Error("Scan canceled")
+            } else {
+                ScanOutcome.Error("Scanner connection interrupted: ${e.localizedMessage ?: "timeout"}")
+            }
+        } finally {
+            activeDocumentCall = null
+            activeScanJobUrl = null
+        }
+    }
+
+    /**
+     * Reads 8 KB chunks from the scanner's HTTP stream straight into [destFile] with zero blocking
+     * while a companion coroutine decodes progressive JPEG scanlines every ~110 ms.
+     */
+    private suspend fun streamBodyWithProgressivePreview(
+        inputStream: java.io.InputStream,
+        destFile: File,
+        defaultAspect: Float,
+        applyBwFilter: Boolean,
+        onProgress: (LiveScanFrame) -> Unit
+    ) = coroutineScope {
+        val bufferLock = Any()
+        val liveBuffer = ByteArrayOutputStream(512 * 1024)
+        val streamFinished = AtomicBoolean(false)
+
+        val previewJob = launch(Dispatchers.Default) {
+            var lastDecodedSize = 0
+            var highestFraction = 0.02f
+
+            while (isActive && !streamFinished.get() && !cancelRequested.get()) {
+                delay(110L)
+                val snapshot: ByteArray? = synchronized(bufferLock) {
+                    val curSize = liveBuffer.size()
+                    if (curSize >= lastDecodedSize + 2048 && curSize <= MAX_PREVIEW_BUFFER_BYTES) {
+                        lastDecodedSize = curSize
+                        liveBuffer.toByteArray()
+                    } else {
+                        null
+                    }
+                }
+
+                if (snapshot != null) {
+                    val frame = ProgressiveScanDecoder.decodePartialPreview(
+                        prefixBytes = snapshot,
+                        length = snapshot.size,
+                        previousFraction = highestFraction,
+                        applyBwFilter = applyBwFilter
+                    )
+                    if (frame != null) {
+                        highestFraction = frame.progressFraction
+                        onProgress(frame)
+                    }
+                }
+            }
+        }
+
+        try {
+            inputStream.use { input ->
+                FileOutputStream(destFile).use { fos ->
+                    val chunk = ByteArray(8 * 1024)
+                    while (!cancelRequested.get()) {
+                        val read = input.read(chunk)
+                        if (read <= 0) break
+                        fos.write(chunk, 0, read)
+                        synchronized(bufferLock) {
+                            if (liveBuffer.size() + read <= MAX_PREVIEW_BUFFER_BYTES) {
+                                liveBuffer.write(chunk, 0, read)
+                            }
+                        }
+                    }
+                    fos.flush()
+                }
+            }
+        } finally {
+            streamFinished.set(true)
+            previewJob.cancel()
         }
     }
 

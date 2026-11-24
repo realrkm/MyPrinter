@@ -1,7 +1,10 @@
 package com.myprinter.app
 
 import com.myprinter.app.network.WifiNetworkHelper
+import com.myprinter.app.pdf.ProgressiveScanDecoder
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -16,5 +19,30 @@ class LanProtocolUnitTest {
         assertTrue(WifiNetworkHelper.isLanHost("HP1262EC.local"))
         assertFalse(WifiNetworkHelper.isLanHost("8.8.8.8"))
         assertFalse(WifiNetworkHelper.isLanHost("example.com"))
+    }
+
+    @Test
+    fun progressiveJpegHeaderInspector_extractsDimensionsAndSosOffset() {
+        // Minimal synthetic Baseline JPEG header: SOI + SOF0 (1654 x 2338) + SOS + scan data
+        val sample = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(), // SOI
+            0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B, 0x08,
+            0x09, 0x22, // height = 0x0922 = 2338
+            0x06, 0x76, // width  = 0x0676 = 1654
+            0x01, 0x01, 0x11, 0x00,
+            0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00,
+            0x5A, 0x7F, 0xFF.toByte() // entropy scan bytes ending with 0xFF
+        )
+        val info = ProgressiveScanDecoder.inspectJpegHeader(sample, sample.size)
+        assertNotNull(info)
+        assertEquals(1654, info!!.width)
+        assertEquals(2338, info.height)
+        assertEquals(25, info.sosDataOffset)
+
+        val terminated = ProgressiveScanDecoder.buildTerminatedPartialJpeg(sample, sample.size)
+        assertEquals(sample.size + 3, terminated.size)
+        assertEquals(0x00, terminated[sample.size].toInt() and 0xFF)
+        assertEquals(0xFF, terminated[sample.size + 1].toInt() and 0xFF)
+        assertEquals(0xD9, terminated[sample.size + 2].toInt() and 0xFF)
     }
 }

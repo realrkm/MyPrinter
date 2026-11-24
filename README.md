@@ -23,7 +23,7 @@
 - **Fast Driverless LAN Scanning (`eSCL` / AirScan)**:
   - Races `:80`, `:8080`, and `:443` `/eSCL/ScannerCapabilities` in parallel with zero-latency in-memory capability caching.
   - Defaults to **`150 DPI` (Fast Document)** with selectable `150`, `200`, `300`, and `600 DPI` modes across **Flatbed Glass** and **ADF Feeder** in Color, Grayscale, or Black & White.
-  - Streams `/NextDocument` JPEG bytes straight from the HTTP socket to disk (`64 KB` buffer) without intermediate RAM `Bitmap` re-compression.
+  - **Live Progressive Flatbed Preview**: Concurrently inspects and decodes incoming Baseline Sequential JPEG chunks (`ProgressiveScanDecoder.kt`) every ~110 ms while streaming `/NextDocument` straight to disk—continuously revealing the scanned portion of the document top-to-bottom behind a moving scanner beam with mid-scan **Cancel** support.
 - **HP-Style `Scan preview` Workflow**:
   - Outlined `+ Add` (Printer Scan / CameraX Capture / Gallery Import), `Rotate`, and `DPI • Color` pills, `•••` page options circle (Crisp Color, Grayscale, High-Contrast B&W filters, margin crop, page reorder/delete), and bottom `Print` / `Share/Save` / `Shortcuts` action dock.
   - **2-Sided ID Card on 1 Page** layout composer and optional **100% Offline On-Device OCR** (Google ML Kit Text Recognition) embedding a selectable PDF text layer.
