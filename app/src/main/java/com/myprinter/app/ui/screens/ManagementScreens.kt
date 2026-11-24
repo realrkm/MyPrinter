@@ -4,12 +4,17 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,20 +33,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ElectricBolt
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,8 +53,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +62,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -72,11 +77,20 @@ import com.myprinter.app.data.ScannedDocumentEntity
 import com.myprinter.app.data.ShortcutEntity
 import com.myprinter.app.network.WifiNetworkHelper
 import com.myprinter.app.pdf.DocumentProcessor
+import com.myprinter.app.ui.components.HpCircleIconButton
+import com.myprinter.app.ui.theme.HpElectricBlue
+import com.myprinter.app.ui.theme.HpSubtitleBlue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Scanned PDFs tab styled after HP Screenshot 3 (clean section headings, blue gradient hero card,
+ * and white rounded cards with left title/subtitle + blue action links and right thumbnail).
+ */
 @Composable
 fun ScannedDocumentsTabScreen(
     documents: List<ScannedDocumentEntity>,
@@ -87,6 +101,7 @@ fun ScannedDocumentsTabScreen(
     bottomPadding: PaddingValues
 ) {
     val context = LocalContext.current
+    var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var ocrPreviewDoc by remember { mutableStateOf<ScannedDocumentEntity?>(null) }
 
@@ -99,51 +114,97 @@ fun ScannedDocumentsTabScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = bottomPadding.calculateTopPadding() + 12.dp,
-            bottom = bottomPadding.calculateBottomPadding() + 88.dp
+            start = 18.dp,
+            end = 18.dp,
+            top = bottomPadding.calculateTopPadding() + 10.dp,
+            bottom = bottomPadding.calculateBottomPadding() + 92.dp
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Top-right circular Search + Add Scan buttons (Screenshot 3)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Scanned PDFs", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        "${documents.size} document${if (documents.size == 1) "" else "s"} saved locally",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Button(onClick = onStartNewScan) {
-                    Text("+ New Scan")
-                }
+                HpCircleIconButton(
+                    icon = Icons.Default.Search,
+                    contentDescription = "Search PDFs",
+                    onClick = { showSearchBar = !showSearchBar }
+                )
+                Spacer(Modifier.width(10.dp))
+                HpCircleIconButton(
+                    icon = Icons.Default.Add,
+                    contentDescription = "New Scan",
+                    onClick = onStartNewScan
+                )
             }
         }
 
+        if (showSearchBar) {
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    placeholder = { Text("Search PDF filenames or OCR text...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // Section Heading + Gradient Feature Banner (styled like Screenshot 3's top banner, strictly for Scanning!)
         item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                placeholder = { Text("Search filename or OCR text inside PDFs...") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+            Text(
+                text = "Scanned documents",
+                style = MaterialTheme.typography.headlineSmall
             )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF3356F6), Color(0xFF6B85FF), Color(0xFF9AAEFF))
+                        )
+                    )
+                    .clickable(onClick = onStartNewScan)
+                    .padding(22.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "WI-FI SCANNER & CAMERA STUDIO",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.88f)
+                    )
+                    Text(
+                        text = "Scan and share in a snap",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Start a new scan →",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White
+                    )
+                }
+            }
         }
 
         if (filtered.isEmpty()) {
             item {
                 Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White)
                 ) {
                     Column(
                         modifier = Modifier
@@ -154,13 +215,14 @@ fun ScannedDocumentsTabScreen(
                         Icon(
                             Icons.Default.PictureAsPdf,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(44.dp)
+                            tint = HpElectricBlue,
+                            modifier = Modifier.size(40.dp)
                         )
                         Spacer(Modifier.height(10.dp))
-                        Text("No scanned PDFs yet", fontWeight = FontWeight.Bold)
+                        Text("No scanned PDFs yet", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            "Scan documents from your Wi-Fi printer's scanner or camera to create searchable PDFs.",
+                            "Documents scanned from your printer or camera appear here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -169,87 +231,20 @@ fun ScannedDocumentsTabScreen(
             }
         } else {
             items(filtered, key = { it.id }) { doc ->
-                val pdfFile = File(doc.filePath)
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.PictureAsPdf,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(32.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("${doc.title}.pdf", fontWeight = FontWeight.Bold)
-                                val kb = (doc.sizeBytes / 1024L).coerceAtLeast(1L)
-                                val dateStr = SimpleDateFormat("MMM d, yyyy HH:mm", Locale.US).format(Date(doc.createdAt))
-                                Text(
-                                    "${doc.pageCount} page${if (doc.pageCount == 1) "" else "s"} • $kb KB • $dateStr",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (doc.hasOcrLayer) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer
-                                ) {
-                                    Text(
-                                        "OCR",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
+                HpScannedDocCard(
+                    doc = doc,
+                    onOpen = {
+                        val f = File(doc.filePath)
+                        if (!DocumentProcessor.openPdfExternally(context, f)) {
+                            onPrintDocument(f, doc.title)
                         }
-
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(onClick = {
-                                if (!DocumentProcessor.openPdfExternally(context, pdfFile)) {
-                                    onPrintDocument(pdfFile, doc.title)
-                                }
-                            }) {
-                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Open")
-                            }
-                            OutlinedButton(onClick = { DocumentProcessor.sharePdfFile(context, pdfFile) }) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Share")
-                            }
-                            OutlinedButton(onClick = { onExportDownloads(doc) }) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Downloads")
-                            }
-                            OutlinedButton(onClick = { onPrintDocument(pdfFile, doc.title) }) {
-                                Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Print")
-                            }
-                            if (doc.ocrText.isNotBlank()) {
-                                OutlinedButton(onClick = { ocrPreviewDoc = doc }) {
-                                    Icon(Icons.Default.TextSnippet, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("OCR Text")
-                                }
-                            }
-                            IconButton(onClick = { onDeleteDocument(doc) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                }
+                    },
+                    onShare = { DocumentProcessor.sharePdfFile(context, File(doc.filePath)) },
+                    onPrint = { onPrintDocument(File(doc.filePath), doc.title) },
+                    onDownloads = { onExportDownloads(doc) },
+                    onViewOcr = if (doc.ocrText.isNotBlank()) ({ ocrPreviewDoc = doc }) else null,
+                    onDelete = { onDeleteDocument(doc) }
+                )
             }
         }
     }
@@ -258,7 +253,7 @@ fun ScannedDocumentsTabScreen(
         val d = ocrPreviewDoc!!
         AlertDialog(
             onDismissRequest = { ocrPreviewDoc = null },
-            title = { Text("Extracted OCR Text — ${d.title}") },
+            title = { Text("OCR text — ${d.title}") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(d.ocrText, style = MaterialTheme.typography.bodySmall)
@@ -270,7 +265,7 @@ fun ScannedDocumentsTabScreen(
                     cm.setPrimaryClip(ClipData.newPlainText("OCR Text", d.ocrText))
                     Toast.makeText(context, "OCR text copied", Toast.LENGTH_SHORT).show()
                     ocrPreviewDoc = null
-                }) { Text("Copy Text") }
+                }) { Text("Copy") }
             },
             dismissButton = {
                 TextButton(onClick = { ocrPreviewDoc = null }) { Text("Close") }
@@ -279,7 +274,151 @@ fun ScannedDocumentsTabScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HpScannedDocCard(
+    doc: ScannedDocumentEntity,
+    onOpen: () -> Unit,
+    onShare: () -> Unit,
+    onPrint: () -> Unit,
+    onDownloads: () -> Unit,
+    onViewOcr: (() -> Unit)?,
+    onDelete: () -> Unit
+) {
+    var thumb by remember(doc.filePath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(doc.filePath) {
+        thumb = withContext(Dispatchers.IO) {
+            DocumentProcessor.renderPdfPreviewBitmap(File(doc.filePath), 0, maxWidthPx = 280)
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpen)
+                .padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("${doc.title}.pdf", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(2.dp))
+                val kb = (doc.sizeBytes / 1024L).coerceAtLeast(1L)
+                val dateStr = SimpleDateFormat("MMM d • HH:mm", Locale.US).format(Date(doc.createdAt))
+                Text(
+                    "${doc.pageCount} page${if (doc.pageCount == 1) "" else "s"} • $kb KB • $dateStr",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Share",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HpSubtitleBlue,
+                        modifier = Modifier.clickable(onClick = onShare)
+                    )
+                    Text(
+                        "Print",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HpSubtitleBlue,
+                        modifier = Modifier.clickable(onClick = onPrint)
+                    )
+                    Text(
+                        "Save copy",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HpSubtitleBlue,
+                        modifier = Modifier.clickable(onClick = onDownloads)
+                    )
+                    if (onViewOcr != null) {
+                        Text(
+                            "OCR",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = HpSubtitleBlue,
+                            modifier = Modifier.clickable(onClick = onViewOcr)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(horizontalAlignment = Alignment.End) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
+                    Icon(
+                        Icons.Default.DeleteOutline,
+                        contentDescription = "Delete",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(width = 62.dp, height = 80.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb!!.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.PictureAsPdf,
+                            contentDescription = null,
+                            tint = HpElectricBlue
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HpSubScreenHeader(
+    title: String,
+    onBack: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .height(42.dp)
+    ) {
+        HpCircleIconButton(
+            icon = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Back",
+            onClick = onBack,
+            modifier = Modifier.align(Alignment.CenterStart)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.align(Alignment.Center)
+        )
+        if (trailing != null) {
+            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                trailing()
+            }
+        }
+    }
+}
+
 @Composable
 fun ShortcutsScreen(
     shortcuts: List<ShortcutEntity>,
@@ -290,63 +429,69 @@ fun ShortcutsScreen(
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("1-Tap Shortcuts") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showCreateDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "New Shortcut")
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        LazyColumn(
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(padding)
         ) {
-            items(shortcuts, key = { it.id }) { sc ->
-                Card(
-                    onClick = { onRunShortcut(sc) },
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            HpSubScreenHeader(
+                title = "Shortcuts",
+                onBack = onBack,
+                trailing = {
+                    HpCircleIconButton(
+                        icon = Icons.Default.Add,
+                        contentDescription = "New Shortcut",
+                        onClick = { showCreateDialog = true }
+                    )
+                }
+            )
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(shortcuts, key = { it.id }) { sc ->
+                    Card(
+                        onClick = { onRunShortcut(sc) },
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                     ) {
-                        Icon(
-                            Icons.Default.ElectricBolt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(30.dp)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(sc.title, fontWeight = FontWeight.Bold)
-                            Text(
-                                sc.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (sc.actionType == "CUSTOM_SCAN") {
-                            IconButton(onClick = { onDeleteShortcut(sc) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.ElectricBolt,
+                                    contentDescription = null,
+                                    tint = HpElectricBlue
+                                )
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(sc.title, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    sc.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (sc.actionType == "CUSTOM_SCAN") {
+                                IconButton(onClick = { onDeleteShortcut(sc) }) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete")
+                                }
                             }
                         }
-                        Button(onClick = { onRunShortcut(sc) }) { Text("Run") }
                     }
                 }
             }
@@ -356,20 +501,20 @@ fun ShortcutsScreen(
     if (showCreateDialog) {
         var title by remember { mutableStateOf("") }
         var colorMode by remember { mutableStateOf("COLOR") }
-        var dpi by remember { mutableIntStateOf(300) }
+        var dpi by remember { mutableIntStateOf(150) }
         var autoShare by remember { mutableStateOf(true) }
         var autoPrint by remember { mutableStateOf(false) }
-        var ocr by remember { mutableStateOf(true) }
+        var ocr by remember { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("New Custom Scan Shortcut") },
+            title = { Text("Create shortcut") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = { Text("Shortcut Name (e.g. Receipt to WhatsApp)") },
+                        label = { Text("Shortcut name") },
                         singleLine = true
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -382,16 +527,16 @@ fun ShortcutsScreen(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(150, 300, 600).forEach { d ->
+                        listOf(150, 200, 300).forEach { d ->
                             FilterChip(selected = dpi == d, onClick = { dpi = d }, label = { Text("$d DPI") })
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Auto-open Share Sheet", Modifier.weight(1f))
+                        Text("Auto-share PDF", Modifier.weight(1f))
                         Switch(checked = autoShare, onCheckedChange = { autoShare = it })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Auto-print Copy", Modifier.weight(1f))
+                        Text("Auto-print copy", Modifier.weight(1f))
                         Switch(checked = autoPrint, onCheckedChange = { autoPrint = it })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -413,87 +558,82 @@ fun ShortcutsScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrintDashboardScreen(
     jobs: List<PrintScanJobEntity>,
     onClearCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Print & Scan Dashboard") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    if (jobs.isNotEmpty()) {
-                        TextButton(onClick = onClearCompleted) { Text("Clear History") }
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        LazyColumn(
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(padding)
         ) {
-            if (jobs.isEmpty()) {
-                item {
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Text(
-                            "No print or scan jobs yet. Jobs you run will appear here with live status.",
-                            modifier = Modifier.padding(20.dp)
-                        )
-                    }
-                }
-            } else {
-                items(jobs, key = { it.id }) { job ->
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+            HpSubScreenHeader(
+                title = "Print dashboard",
+                onBack = onBack,
+                trailing = if (jobs.isNotEmpty()) ({
+                    TextButton(onClick = onClearCompleted) { Text("Clear", color = HpSubtitleBlue) }
+                }) else null
+            )
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (jobs.isEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White)
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("${job.jobType}: ${job.jobTitle}", fontWeight = FontWeight.Bold)
-                                Text(
-                                    "${job.printerName} • ${job.pageCount} pg • " +
-                                        SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(job.createdAt)),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (job.statusDetail.isNotBlank()) {
-                                    Text(job.statusDetail, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = when (job.status) {
-                                    "COMPLETED" -> MaterialTheme.colorScheme.secondaryContainer
-                                    "FAILED" -> MaterialTheme.colorScheme.errorContainer
-                                    else -> MaterialTheme.colorScheme.primaryContainer
-                                }
+                            Text(
+                                "No active or recent print and scan jobs.",
+                                modifier = Modifier.padding(22.dp),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                } else {
+                    items(jobs, key = { it.id }) { job ->
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    job.status,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text("${job.jobType} • ${job.jobTitle}", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "${job.printerName} • ${job.pageCount} pg • " +
+                                            SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(job.createdAt)),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (job.statusDetail.isNotBlank()) {
+                                        Text(job.statusDetail, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = when (job.status) {
+                                        "COMPLETED" -> MaterialTheme.colorScheme.secondaryContainer
+                                        "FAILED" -> MaterialTheme.colorScheme.errorContainer
+                                        else -> MaterialTheme.colorScheme.primaryContainer
+                                    }
+                                ) {
+                                    Text(
+                                        job.status,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -503,7 +643,6 @@ fun PrintDashboardScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrinterSettingsScreen(
     printer: SavedPrinterEntity,
@@ -521,159 +660,163 @@ fun PrinterSettingsScreen(
     var defaultQuality by remember(printer) { mutableIntStateOf(printer.defaultPrintQuality) }
     var defaultScanDpi by remember(printer) { mutableIntStateOf(printer.defaultScanDpi) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Saved Printer Settings") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        LazyColumn(
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(padding)
         ) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+            HpSubScreenHeader(title = "Printer settings", onBack = onBack)
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
                     ) {
-                        Text("Connection & Identity", fontWeight = FontWeight.Bold)
-                        OutlinedTextField(
-                            value = nickname,
-                            onValueChange = { nickname = it },
-                            label = { Text("Nickname") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = ipAddress,
-                            onValueChange = { ipAddress = it },
-                            label = { Text("LAN Wi-Fi IP Address (auto-updates via mDNS if DHCP changes)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Connection & identity", style = MaterialTheme.typography.titleMedium)
                             OutlinedTextField(
-                                value = ippPortText,
-                                onValueChange = { ippPortText = it },
-                                label = { Text("IPP Port") },
+                                value = nickname,
+                                onValueChange = { nickname = it },
+                                label = { Text("Nickname") },
                                 singleLine = true,
-                                modifier = Modifier.weight(0.4f)
+                                modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
-                                value = ippPath,
-                                onValueChange = { ippPath = it },
-                                label = { Text("IPP Queue Path") },
+                                value = ipAddress,
+                                onValueChange = { ipAddress = it },
+                                label = { Text("LAN Wi-Fi IP Address") },
                                 singleLine = true,
-                                modifier = Modifier.weight(0.6f)
+                                modifier = Modifier.fillMaxWidth()
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = ippPortText,
+                                    onValueChange = { ippPortText = it },
+                                    label = { Text("Port") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.38f)
+                                )
+                                OutlinedTextField(
+                                    value = ippPath,
+                                    onValueChange = { ippPath = it },
+                                    label = { Text("IPP Queue Path") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.62f)
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                item {
+                    Card(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
                     ) {
-                        Text("Saved Default Print & Scan Preferences", fontWeight = FontWeight.Bold)
-
-                        Text("Default Paper Size", style = MaterialTheme.typography.bodySmall)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            listOf(
-                                "iso_a4_210x297mm" to "A4",
-                                "na_letter_8.5x11in" to "Letter",
-                                "na_legal_8.5x14in" to "Legal",
-                                "na_index-4x6_4x6in" to "4×6 Photo"
-                            ).forEach { (id, lbl) ->
-                                FilterChip(
-                                    selected = paperSize == id,
-                                    onClick = { paperSize = id },
-                                    label = { Text(lbl) }
-                                )
-                            }
-                        }
+                            Text("Saved default preferences", style = MaterialTheme.typography.titleMedium)
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Print in Color by default", Modifier.weight(1f))
-                            Switch(checked = defaultColor, onCheckedChange = { defaultColor = it })
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Two-Sided (Duplex) by default", Modifier.weight(1f))
-                            Switch(checked = defaultDuplex, onCheckedChange = { defaultDuplex = it })
-                        }
-
-                        Text("Default Print Quality", style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(3 to "Draft", 4 to "Normal", 5 to "Best").forEach { (q, lbl) ->
-                                FilterChip(
-                                    selected = defaultQuality == q,
-                                    onClick = { defaultQuality = q },
-                                    label = { Text(lbl) }
-                                )
-                            }
-                        }
-
-                        Text("Default Scanner Resolution", style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(150, 200, 300, 600).forEach { dpi ->
-                                FilterChip(
-                                    selected = defaultScanDpi == dpi,
-                                    onClick = { defaultScanDpi = dpi },
-                                    label = { Text("$dpi DPI") }
-                                )
-                            }
-                        }
-
-                        Button(
-                            onClick = {
-                                onSave(
-                                    printer.copy(
-                                        nickname = nickname.trim().ifBlank { "My Printer" },
-                                        ipAddress = ipAddress.trim(),
-                                        ippPort = ippPortText.toIntOrNull() ?: 631,
-                                        ippPath = ippPath.trim().ifBlank { "/ipp/print" },
-                                        defaultPaperSize = paperSize,
-                                        defaultColor = defaultColor,
-                                        defaultDuplex = defaultDuplex,
-                                        defaultPrintQuality = defaultQuality,
-                                        defaultScanDpi = defaultScanDpi
+                            Text("Default Paper Size", style = MaterialTheme.typography.bodySmall)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    "iso_a4_210x297mm" to "A4",
+                                    "na_letter_8.5x11in" to "Letter",
+                                    "na_legal_8.5x14in" to "Legal",
+                                    "na_index-4x6_4x6in" to "4×6 Photo"
+                                ).forEach { (id, lbl) ->
+                                    FilterChip(
+                                        selected = paperSize == id,
+                                        onClick = { paperSize = id },
+                                        label = { Text(lbl) }
                                     )
-                                )
-                                onBack()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Save Printer Settings")
-                        }
+                                }
+                            }
 
-                        OutlinedButton(onClick = onOpenEws, modifier = Modifier.fillMaxWidth()) {
-                            Text("Open Printer Embedded Web Server (EWS)")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Print in Color by default", Modifier.weight(1f))
+                                Switch(checked = defaultColor, onCheckedChange = { defaultColor = it })
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Two-Sided (Duplex) by default", Modifier.weight(1f))
+                                Switch(checked = defaultDuplex, onCheckedChange = { defaultDuplex = it })
+                            }
+
+                            Text("Default Print Quality", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(3 to "Draft", 4 to "Normal", 5 to "Best").forEach { (q, lbl) ->
+                                    FilterChip(
+                                        selected = defaultQuality == q,
+                                        onClick = { defaultQuality = q },
+                                        label = { Text(lbl) }
+                                    )
+                                }
+                            }
+
+                            Text("Default Scanner Resolution", style = MaterialTheme.typography.bodySmall)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(150, 200, 300, 600).forEach { dpi ->
+                                    FilterChip(
+                                        selected = defaultScanDpi == dpi,
+                                        onClick = { defaultScanDpi = dpi },
+                                        label = { Text("$dpi DPI") }
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = {
+                                    onSave(
+                                        printer.copy(
+                                            nickname = nickname.trim().ifBlank { "My Printer" },
+                                            ipAddress = ipAddress.trim(),
+                                            ippPort = ippPortText.toIntOrNull() ?: 631,
+                                            ippPath = ippPath.trim().ifBlank { "/ipp/print" },
+                                            defaultPaperSize = paperSize,
+                                            defaultColor = defaultColor,
+                                            defaultDuplex = defaultDuplex,
+                                            defaultPrintQuality = defaultQuality,
+                                            defaultScanDpi = defaultScanDpi
+                                        )
+                                    )
+                                    onBack()
+                                },
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(containerColor = HpElectricBlue),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Save settings")
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenEws,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Open printer web console (EWS)")
+                            }
                         }
                     }
                 }
@@ -683,48 +826,40 @@ fun PrinterSettingsScreen(
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrinterEwsScreen(
     printerName: String,
     ewsUrl: String,
     onBack: () -> Unit
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("$printerName Web Console") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            HpSubScreenHeader(title = "$printerName console", onBack = onBack)
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val host = request?.url?.host.orEmpty()
+                                return !WifiNetworkHelper.isLanHost(host)
+                            }
+                        }
+                        loadUrl(ewsUrl)
                     }
                 }
             )
         }
-    ) { padding ->
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): Boolean {
-                            val host = request?.url?.host.orEmpty()
-                            // Strictly restrict EWS WebView navigation to local LAN hosts
-                            return !WifiNetworkHelper.isLanHost(host)
-                        }
-                    }
-                    loadUrl(ewsUrl)
-                }
-            }
-        )
     }
 }

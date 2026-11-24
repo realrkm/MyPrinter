@@ -19,43 +19,49 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowBackIosNew
-import androidx.compose.material.icons.filled.ArrowForwardIos
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Crop
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ElectricBolt
+import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Rotate90DegreesCw
 import androidx.compose.material.icons.filled.Scanner
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,10 +72,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.myprinter.app.data.SavedPrinterEntity
 import com.myprinter.app.network.ScanColorMode
@@ -77,10 +84,20 @@ import com.myprinter.app.network.ScanPaperSize
 import com.myprinter.app.network.ScanSource
 import com.myprinter.app.pdf.DocumentProcessor
 import com.myprinter.app.pdf.ScanFilter
+import com.myprinter.app.ui.components.HpCircleIconButton
+import com.myprinter.app.ui.components.HpDockCircleButton
+import com.myprinter.app.ui.theme.HpElectricBlue
 import com.myprinter.app.viewmodel.ScanStudioUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/**
+ * Matches HP's "Scan preview" screen (Screenshot 4):
+ * - Top circular Back button + centered "Scan preview"
+ * - Outlined "+ Add" and "Rotate" pills
+ * - Large center preview with overlapping blue "..." circle & bottom-right page/layer badge
+ * - Bottom white action dock with circular outlined Print, Share/Save, and Shortcuts buttons
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScanStudioScreen(
@@ -97,10 +114,15 @@ fun ScanStudioScreen(
     onMovePage: (Int) -> Unit,
     onDeletePage: () -> Unit,
     onSavePdf: () -> Unit,
+    onPrintPdf: () -> Unit,
+    onOpenShortcuts: () -> Unit,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
+    var showAddMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var showCropDialog by remember { mutableStateOf(false) }
+    var showSaveShareDialog by remember { mutableStateOf(false) }
 
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetMultipleContents()
@@ -120,241 +142,334 @@ fun ScanStudioScreen(
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        when {
-                            state.autoPrintCopyMode -> "Copy Document"
-                            state.idCardTwoSidedMode -> "2-Sided ID Card Scan"
-                            else -> "Scan to PDF Studio"
-                        }
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // 1. Scanner Hardware Settings Card
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            // Exact white bottom dock from Screenshot 4 (only current MyPrinter features: Print, Share/Save, Shortcuts)
+            Surface(
+                color = Color.White,
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 14.dp, horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = if (activePrinter != null)
-                                "Scanner: ${activePrinter.nickname} (${activePrinter.ipAddress})"
-                            else "No LAN Printer Selected — Camera & Gallery Scan Ready",
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        // Source + Color Chips
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = state.source == ScanSource.PLATEN,
-                                onClick = { onUpdateState { it.copy(source = ScanSource.PLATEN) } },
-                                label = { Text("Flatbed Glass") }
-                            )
-                            if (hasAdf) {
-                                FilterChip(
-                                    selected = state.source == ScanSource.ADF,
-                                    onClick = { onUpdateState { it.copy(source = ScanSource.ADF) } },
-                                    label = { Text("ADF Feeder") }
-                                )
-                            }
-                            ScanColorMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = state.colorMode == mode,
-                                    onClick = { onUpdateState { it.copy(colorMode = mode) } },
-                                    label = { Text(mode.label) }
-                                )
-                            }
-                        }
-
-                        // DPI + Paper Size Chips
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(150, 200, 300, 600).forEach { dpiVal ->
-                                FilterChip(
-                                    selected = state.dpi == dpiVal,
-                                    onClick = { onUpdateState { it.copy(dpi = dpiVal) } },
-                                    label = { Text(if (dpiVal == 150) "150 DPI (Fast)" else "$dpiVal DPI") }
-                                )
-                            }
-                            listOf(ScanPaperSize.A4, ScanPaperSize.LETTER, ScanPaperSize.PHOTO_4X6).forEach { ps ->
-                                FilterChip(
-                                    selected = state.paperSize == ps,
-                                    onClick = { onUpdateState { it.copy(paperSize = ps) } },
-                                    label = { Text(ps.name) }
-                                )
-                            }
-                        }
-
-                        // Capture Action Buttons
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = onScanFromPrinter,
-                                enabled = !state.isScanningPage && !state.isBuildingPdf,
-                                modifier = Modifier.weight(1.3f)
-                            ) {
-                                if (state.isScanningPage) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Scanning...")
-                                } else {
-                                    Icon(Icons.Default.Scanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (state.pages.isEmpty()) "Scan Page" else "Scan Next")
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onOpenCamera,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Camera")
-                            }
-                            OutlinedButton(
-                                onClick = { galleryLauncher.launch("image/*") },
-                                modifier = Modifier.weight(0.9f)
-                            ) {
-                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Add")
-                            }
-                        }
-                    }
+                    HpDockActionColumn(
+                        icon = Icons.Default.Print,
+                        label = "Print",
+                        enabled = state.pages.isNotEmpty() && !state.isBuildingPdf,
+                        onClick = onPrintPdf
+                    )
+                    HpDockActionColumn(
+                        icon = Icons.Default.IosShare,
+                        label = if (state.isBuildingPdf) "Saving..." else "Share/Save",
+                        enabled = state.pages.isNotEmpty() && !state.isBuildingPdf,
+                        onClick = { showSaveShareDialog = true }
+                    )
+                    HpDockActionColumn(
+                        icon = Icons.Default.ElectricBolt,
+                        label = "Shortcuts",
+                        enabled = true,
+                        onClick = onOpenShortcuts
+                    )
                 }
             }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 18.dp, vertical = 10.dp)
+        ) {
+            // 1. Top Bar: Circular Back + Centered "Scan preview"
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+            ) {
+                HpCircleIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    onClick = onBack,
+                    modifier = Modifier.align(Alignment.CenterStart)
+                )
+                Text(
+                    text = "Scan preview",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
 
-            // 2. Preview & Page Studio Editor
-            if (currentPage != null && previewBitmap != null) {
-                item {
+            Spacer(Modifier.height(12.dp))
+
+            // 2. Outlined Pill Action Row ("+ Add", "Rotate", "Scan settings") matching Screenshot 4
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box {
+                    HpOutlinedPillButton(
+                        icon = Icons.Default.Add,
+                        label = if (state.isScanningPage) "Scanning..." else "Add",
+                        onClick = { showAddMenu = true }
+                    )
+                    DropdownMenu(
+                        expanded = showAddMenu,
+                        onDismissRequest = { showAddMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Scan from printer (${state.dpi} DPI)") },
+                            leadingIcon = { Icon(Icons.Default.Scanner, contentDescription = null) },
+                            onClick = {
+                                showAddMenu = false
+                                onScanFromPrinter()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Camera scan") },
+                            leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null) },
+                            onClick = {
+                                showAddMenu = false
+                                onOpenCamera()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Import from gallery") },
+                            leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                            onClick = {
+                                showAddMenu = false
+                                galleryLauncher.launch("image/*")
+                            }
+                        )
+                    }
+                }
+
+                HpOutlinedPillButton(
+                    icon = Icons.Default.Rotate90DegreesCw,
+                    label = "Rotate",
+                    enabled = currentPage != null,
+                    onClick = onRotatePage
+                )
+
+                HpOutlinedPillButton(
+                    icon = Icons.Default.Tune,
+                    label = "${state.dpi} DPI • ${state.colorMode.label}",
+                    onClick = { showSettingsSheet = true }
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // 3. Main Center Document / Image Preview Area
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                if (state.isScanningPage) {
                     Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(color = HpElectricBlue)
+                            Spacer(Modifier.height(14.dp))
+                            Text("Scanning page at ${state.dpi} DPI...", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                activePrinter?.nickname ?: "Wi-Fi Scanner",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else if (currentPage != null && previewBitmap != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = previewBitmap!!.asImageBitmap(),
+                            contentDescription = "Scanned page",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .shadow(4.dp, RoundedCornerShape(6.dp))
+                                .background(Color.White, RoundedCornerShape(6.dp))
+                        )
+
+                        // Top-right vivid blue "..." circle button (Screenshot 4)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 4.dp, y = (-8).dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(HpElectricBlue)
+                                    .clickable { showMoreMenu = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.MoreHoriz,
+                                    contentDescription = "Page options",
+                                    tint = Color.White
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showMoreMenu,
+                                onDismissRequest = { showMoreMenu = false }
+                            ) {
+                                ScanFilter.entries.forEach { f ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (currentPage.filter == f) "✓ Filter: ${f.label}"
+                                                else "Filter: ${f.label}"
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onFilterSelected(f)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Crop page margins") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showCropDialog = true
+                                    }
+                                )
+                                if (state.selectedPageIndex > 0) {
+                                    DropdownMenuItem(
+                                        text = { Text("Move page earlier") },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onMovePage(-1)
+                                        }
+                                    )
+                                }
+                                if (state.selectedPageIndex < state.pages.lastIndex) {
+                                    DropdownMenuItem(
+                                        text = { Text("Move page later") },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onMovePage(1)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("PDF & OCR options") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showSettingsSheet = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete this page", color = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onDeletePage()
+                                    }
+                                )
+                            }
+                        }
+
+                        // Bottom-right white circle page/multi-layer button (Screenshot 4)
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(12.dp)
+                                .size(40.dp)
+                                .clickable { showCropDialog = true }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (state.pages.size > 1) {
+                                    Text(
+                                        "${state.selectedPageIndex + 1}/${state.pages.size}",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = "Pages",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = Color(0xFF222634)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Empty state before first scan
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
-                                "Page ${state.selectedPageIndex + 1} of ${state.pages.size}",
-                                fontWeight = FontWeight.SemiBold
+                                text = activePrinter?.let { "Ready to scan from ${it.nickname}" }
+                                    ?: "Scan with Camera or Wi-Fi Printer",
+                                style = MaterialTheme.typography.titleMedium
                             )
-                            Spacer(Modifier.height(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(310.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                                contentAlignment = Alignment.Center
+                            Text(
+                                text = "${state.source.label} • ${state.colorMode.label} • ${state.dpi} DPI",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = onScanFromPrinter,
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(containerColor = HpElectricBlue),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Image(
-                                    bitmap = previewBitmap!!.asImageBitmap(),
-                                    contentDescription = "Scanned page preview",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(8.dp)
-                                )
+                                Icon(Icons.Default.Scanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Scan from printer")
                             }
-
-                            Spacer(Modifier.height(10.dp))
-
-                            // Page Tools: Rotate, Crop, Reorder, Delete
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                IconButton(onClick = { onMovePage(-1) }, enabled = state.selectedPageIndex > 0) {
-                                    Icon(Icons.Default.ArrowBackIosNew, contentDescription = "Move Earlier")
-                                }
-                                IconButton(onClick = onRotatePage) {
-                                    Icon(Icons.Default.RotateRight, contentDescription = "Rotate 90°")
-                                }
-                                IconButton(onClick = { showCropDialog = true }) {
-                                    Icon(Icons.Default.Crop, contentDescription = "Crop Margins")
-                                }
-                                IconButton(onClick = onDeletePage) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete Page", tint = MaterialTheme.colorScheme.error)
-                                }
-                                IconButton(
-                                    onClick = { onMovePage(1) },
-                                    enabled = state.selectedPageIndex < state.pages.lastIndex
+                                OutlinedButton(
+                                    onClick = onOpenCamera,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Default.ArrowForwardIos, contentDescription = "Move Later")
+                                    Text("Camera")
                                 }
-                            }
-
-                            // Filter Strip
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ScanFilter.entries.forEach { f ->
-                                    FilterChip(
-                                        selected = currentPage.filter == f,
-                                        onClick = { onFilterSelected(f) },
-                                        label = { Text(f.label) }
-                                    )
-                                }
-                            }
-
-                            // Page Selector Strip when multi-page
-                            if (state.pages.size > 1) {
-                                Spacer(Modifier.height(8.dp))
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    itemsIndexed(state.pages) { index, _ ->
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(
-                                                    if (index == state.selectedPageIndex)
-                                                        MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.surfaceVariant
-                                                )
-                                                .clickable { onUpdateState { it.copy(selectedPageIndex = index) } }
-                                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                                        ) {
-                                            Text(
-                                                "P${index + 1}",
-                                                color = if (index == state.selectedPageIndex)
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
+                                OutlinedButton(
+                                    onClick = { galleryLauncher.launch("image/*") },
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Import")
                                 }
                             }
                         }
@@ -362,95 +477,159 @@ fun ScanStudioScreen(
                 }
             }
 
-            // 3. PDF Output & OCR Options Card
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = state.documentTitle,
-                            onValueChange = { title -> onUpdateState { it.copy(documentTitle = title) } },
-                            label = { Text("PDF Document Filename") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Searchable PDF (Offline OCR)", fontWeight = FontWeight.Medium)
-                                Text(
-                                    "Embeds selectable text layer on-device with ML Kit",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+            // Multi-page selector strip when >1 page scanned
+            if (state.pages.size > 1) {
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(state.pages) { idx, _ ->
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (idx == state.selectedPageIndex) HpElectricBlue else Color.White,
+                            modifier = Modifier.clickable {
+                                onUpdateState { it.copy(selectedPageIndex = idx) }
                             }
-                            Switch(
-                                checked = state.enableOcr,
-                                onCheckedChange = { v -> onUpdateState { it.copy(enableOcr = v) } }
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("2-Sided ID Card on 1 Page", fontWeight = FontWeight.Medium)
-                                Text(
-                                    "Merges pairs of front & back scans onto 1 A4 page",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = state.idCardTwoSidedMode,
-                                onCheckedChange = { v -> onUpdateState { it.copy(idCardTwoSidedMode = v) } }
+                            Text(
+                                text = "Page ${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (idx == state.selectedPageIndex) Color.White else Color(0xFF222634),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Open Share Sheet after saving PDF", modifier = Modifier.weight(1f))
-                            Switch(
-                                checked = state.autoShareAfterSave,
-                                onCheckedChange = { v -> onUpdateState { it.copy(autoShareAfterSave = v) } }
-                            )
-                        }
-
-                        Button(
-                            onClick = onSavePdf,
-                            enabled = state.pages.isNotEmpty() && !state.isBuildingPdf,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            if (state.isBuildingPdf) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Generating Searchable PDF...")
-                            } else {
-                                Icon(Icons.Default.PictureAsPdf, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    if (state.autoPrintCopyMode)
-                                        "Create PDF & Print Copy (${state.pages.size} pg)"
-                                    else "Create & Save PDF (${state.pages.size} pg)"
-                                )
-                            }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Share / Save quick sheet
+    if (showSaveShareDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveShareDialog = false },
+            title = { Text("Save or share PDF") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = state.documentTitle,
+                        onValueChange = { t -> onUpdateState { it.copy(documentTitle = t) } },
+                        label = { Text("PDF filename") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Searchable PDF (Offline OCR)", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = state.enableOcr,
+                            onCheckedChange = { v -> onUpdateState { it.copy(enableOcr = v) } }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("2-Sided ID Card on 1 Page", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = state.idCardTwoSidedMode,
+                            onCheckedChange = { v -> onUpdateState { it.copy(idCardTwoSidedMode = v) } }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = HpElectricBlue),
+                    onClick = {
+                        showSaveShareDialog = false
+                        onUpdateState { it.copy(autoShareAfterSave = true) }
+                        onSavePdf()
+                    }
+                ) { Text("Save & Share") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = {
+                    showSaveShareDialog = false
+                    onUpdateState { it.copy(autoShareAfterSave = false) }
+                    onSavePdf()
+                }) { Text("Save PDF") }
+            }
+        )
+    }
+
+    // Scanner hardware & PDF settings bottom sheet
+    if (showSettingsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            containerColor = Color.White
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Scan & PDF settings", style = MaterialTheme.typography.titleMedium)
+
+                Text("Source & Color", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = state.source == ScanSource.PLATEN,
+                        onClick = { onUpdateState { it.copy(source = ScanSource.PLATEN) } },
+                        label = { Text("Flatbed") }
+                    )
+                    if (hasAdf) {
+                        FilterChip(
+                            selected = state.source == ScanSource.ADF,
+                            onClick = { onUpdateState { it.copy(source = ScanSource.ADF) } },
+                            label = { Text("ADF Feeder") }
+                        )
+                    }
+                    ScanColorMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.colorMode == mode,
+                            onClick = { onUpdateState { it.copy(colorMode = mode) } },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+
+                Text("Resolution & Paper Size", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(150, 200, 300, 600).forEach { dpiVal ->
+                        FilterChip(
+                            selected = state.dpi == dpiVal,
+                            onClick = { onUpdateState { it.copy(dpi = dpiVal) } },
+                            label = { Text(if (dpiVal == 150) "150 DPI (Fast)" else "$dpiVal DPI") }
+                        )
+                    }
+                    listOf(ScanPaperSize.A4, ScanPaperSize.LETTER, ScanPaperSize.PHOTO_4X6).forEach { ps ->
+                        FilterChip(
+                            selected = state.paperSize == ps,
+                            onClick = { onUpdateState { it.copy(paperSize = ps) } },
+                            label = { Text(ps.name) }
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Searchable PDF (Offline OCR)", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = state.enableOcr,
+                        onCheckedChange = { v -> onUpdateState { it.copy(enableOcr = v) } }
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("2-Sided ID Card on 1 Page", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = state.idCardTwoSidedMode,
+                        onCheckedChange = { v -> onUpdateState { it.copy(idCardTwoSidedMode = v) } }
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -463,24 +642,20 @@ fun ScanStudioScreen(
 
         AlertDialog(
             onDismissRequest = { showCropDialog = false },
-            title = { Text("Adjust Page Crop Margins") },
+            title = { Text("Crop margins") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { left = 0f; top = 0f; right = 1f; bottom = 1f }) {
-                            Text("Full Page")
-                        }
-                        OutlinedButton(onClick = { left = 0.05f; top = 0.05f; right = 0.95f; bottom = 0.95f }) {
-                            Text("Trim Borders")
-                        }
+                        OutlinedButton(onClick = { left = 0f; top = 0f; right = 1f; bottom = 1f }) { Text("Reset") }
+                        OutlinedButton(onClick = { left = 0.05f; top = 0.05f; right = 0.95f; bottom = 0.95f }) { Text("Auto Trim") }
                     }
-                    Text("Left Margin: ${(left * 100).toInt()}%")
+                    Text("Left: ${(left * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                     Slider(value = left, onValueChange = { left = it.coerceAtMost(right - 0.1f) }, valueRange = 0f..0.8f)
-                    Text("Top Margin: ${(top * 100).toInt()}%")
+                    Text("Top: ${(top * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                     Slider(value = top, onValueChange = { top = it.coerceAtMost(bottom - 0.1f) }, valueRange = 0f..0.8f)
-                    Text("Right Edge: ${(right * 100).toInt()}%")
+                    Text("Right: ${(right * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                     Slider(value = right, onValueChange = { right = it.coerceAtLeast(left + 0.1f) }, valueRange = 0.2f..1f)
-                    Text("Bottom Edge: ${(bottom * 100).toInt()}%")
+                    Text("Bottom: ${(bottom * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                     Slider(value = bottom, onValueChange = { bottom = it.coerceAtLeast(top + 0.1f) }, valueRange = 0.2f..1f)
                 }
             },
@@ -488,11 +663,68 @@ fun ScanStudioScreen(
                 Button(onClick = {
                     onCropChanged(RectF(left, top, right, bottom))
                     showCropDialog = false
-                }) { Text("Apply Crop") }
+                }) { Text("Apply") }
             },
             dismissButton = {
                 TextButton(onClick = { showCropDialog = false }) { Text("Cancel") }
             }
+        )
+    }
+}
+
+@Composable
+private fun HpOutlinedPillButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = Color.White.copy(alpha = if (enabled) 0.92f else 0.5f),
+        modifier = Modifier
+            .border(1.dp, Color(0xFF7D8294), RoundedCornerShape(50))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(17.dp),
+                tint = if (enabled) Color(0xFF1F2330) else Color(0xFF989EAE)
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (enabled) Color(0xFF1F2330) else Color(0xFF989EAE)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HpDockActionColumn(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        HpDockCircleButton(
+            icon = icon,
+            contentDescription = label,
+            onClick = onClick,
+            enabled = enabled
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (enabled) Color(0xFF222634) else Color(0xFFA5ABB8)
         )
     }
 }

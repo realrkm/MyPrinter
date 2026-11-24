@@ -16,15 +16,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.FolderCopy
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -34,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,9 +52,10 @@ import com.myprinter.app.ui.screens.PrinterSettingsScreen
 import com.myprinter.app.ui.screens.ScanStudioScreen
 import com.myprinter.app.ui.screens.ScannedDocumentsTabScreen
 import com.myprinter.app.ui.screens.ShortcutsScreen
-import com.myprinter.app.ui.theme.HpRoyalBlue
+import com.myprinter.app.ui.theme.HpElectricBlue
 import com.myprinter.app.ui.theme.MyPrinterTheme
 import com.myprinter.app.viewmodel.MainViewModel
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -288,6 +288,14 @@ private fun MyPrinterRootApp(
                                 }
                             }
                         },
+                        onPrintPdf = {
+                            viewModel.updateScanStudioConfig { it.copy(autoShareAfterSave = false, autoPrintCopyMode = false) }
+                            viewModel.finalizeScanToPdf(context) { savedDoc ->
+                                viewModel.preparePrintFromPdfFile(File(savedDoc.filePath), savedDoc.title)
+                                navController.navigate("print_preview")
+                            }
+                        },
+                        onOpenShortcuts = { navController.navigate("shortcuts") },
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -304,11 +312,14 @@ private fun MyPrinterRootApp(
 
                 composable("print_preview") {
                     PrintPreviewScreen(
+                        printers = printers,
                         activePrinter = activePrinter,
+                        isPrinterOnline = liveState.isOnline,
                         state = printState,
                         onPickUri = { uri ->
                             viewModel.preparePrintFromUri(uri, forcePhotoMode = printState.isPhotoMode)
                         },
+                        onSelectPrinter = { viewModel.selectSavedPrinter(it) },
                         onOpenDiscovery = { navController.navigate("discovery") },
                         onUpdateConfig = { viewModel.updatePrintStudioConfig(it) },
                         onPrintNow = {
@@ -376,26 +387,26 @@ private fun MyPrinterRootApp(
                 }
             }
 
-            // Floating HP Smart-style Bottom Navigation Pill (Home + Scanned PDFs)
+            // Frosted Gray Floating Dual-Tab Pill (Exact match to HP Screenshots 1 & 3)
             if (showBottomPill) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                    shadowElevation = 8.dp,
+                    color = Color(0xFFDADCE7).copy(alpha = 0.96f),
+                    shadowElevation = 4.dp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
                         .padding(bottom = 14.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         FloatingPillTab(
                             selected = currentRoute == "home",
-                            icon = Icons.Default.Home,
-                            contentDesc = "Home Dashboard",
+                            icon = Icons.Default.Devices,
+                            contentDesc = "My Printer",
                             onClick = {
                                 if (currentRoute != "home") {
                                     navController.navigate("home") {
@@ -426,23 +437,23 @@ private fun MyPrinterRootApp(
 @Composable
 private fun FloatingPillTab(
     selected: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     contentDesc: String,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(42.dp)
             .clip(CircleShape)
-            .background(if (selected) HpRoyalBlue else Color.Transparent)
+            .background(if (selected) HpElectricBlue else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDesc,
-            tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(22.dp)
+            tint = if (selected) Color.White else Color(0xFF1F2330),
+            modifier = Modifier.size(20.dp)
         )
     }
 }
