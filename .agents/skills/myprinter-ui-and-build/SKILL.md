@@ -52,9 +52,14 @@ MyPrinter uses Jetpack Compose (Material 3) styled after the modern HP App UI, b
 - **Nested KDoc Comments**: Kotlin nests `/* ... */` block comments. Never write literal `(/eSCL/*)` or `/*` inside a `/** ... */` KDoc block.
 - **Inline Lambdas**: On Kotlin `2.0.21`, do not put non-local `break` or `continue` inside `.use { ... }` lambdas; use a `while (keepPolling)` boolean flag instead.
 
-## 5. Build, Test & Device Deployment
+## 5. Build, Test & Production APK Device Deployment
 
-Run [build_and_deploy.ps1](./scripts/build_and_deploy.ps1) to execute unit tests, assemble `app-debug.apk`, install onto a connected USB Android device, relaunch `MainActivity`, and verify zero runtime crashes in `logcat`:
+- **CRITICAL RULE — Always Install Production (`release`) APK**:
+  - **Always** build and install the signed production APK (`assembleRelease` -> `app/build/outputs/apk/release/app-release.apk`) onto the user's connected phone. **Never** install `app-debug.apk` on the phone.
+  - Release signing in `app/build.gradle.kts` reads `MYPRINTER_RELEASE_STORE_FILE`, `MYPRINTER_RELEASE_STORE_PASSWORD`, `MYPRINTER_RELEASE_KEY_ALIAS`, and `MYPRINTER_RELEASE_KEY_PASSWORD` environment variables first, falling back to gitignored `keystore.properties` (`myprinter-release.jks`) in the project root.
+  - If neither env vars nor `keystore.properties` exists yet, [build_and_deploy.ps1](./scripts/build_and_deploy.ps1) automatically provisions a persistent gitignored `myprinter-release.jks` + `keystore.properties` once and reuses it on every subsequent release build so `adb install -r` updates in place without wiping user data.
+
+Run [build_and_deploy.ps1](./scripts/build_and_deploy.ps1) to execute unit tests, assemble the signed production `app-release.apk`, install it onto a connected USB Android device, relaunch `MainActivity`, and verify zero runtime crashes in `logcat`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .agents/skills/myprinter-ui-and-build/scripts/build_and_deploy.ps1

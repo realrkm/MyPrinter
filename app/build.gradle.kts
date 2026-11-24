@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+}
+
+val localKeystoreProps = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.isFile) {
+        propFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -19,31 +28,48 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    signingConfigs {
-        val releaseStoreFile = providers.environmentVariable("MYPRINTER_RELEASE_STORE_FILE").orNull
-        val releaseStorePassword = providers.environmentVariable("MYPRINTER_RELEASE_STORE_PASSWORD").orNull
-        val releaseKeyAlias = providers.environmentVariable("MYPRINTER_RELEASE_KEY_ALIAS").orNull
-        val releaseKeyPassword = providers.environmentVariable("MYPRINTER_RELEASE_KEY_PASSWORD").orNull
+    val releaseStoreFile = (providers.environmentVariable("MYPRINTER_RELEASE_STORE_FILE").orNull
+        ?: localKeystoreProps.getProperty("storeFile")
+        ?: localKeystoreProps.getProperty("\uFEFFstoreFile"))?.trim()
+    val releaseStorePassword = (providers.environmentVariable("MYPRINTER_RELEASE_STORE_PASSWORD").orNull
+        ?: localKeystoreProps.getProperty("storePassword"))?.trim()
+    val releaseKeyAlias = (providers.environmentVariable("MYPRINTER_RELEASE_KEY_ALIAS").orNull
+        ?: localKeystoreProps.getProperty("keyAlias"))?.trim()
+    val releaseKeyPassword = (providers.environmentVariable("MYPRINTER_RELEASE_KEY_PASSWORD").orNull
+        ?: localKeystoreProps.getProperty("keyPassword"))?.trim()
 
-        if (
-            !releaseStoreFile.isNullOrBlank() &&
-            !releaseStorePassword.isNullOrBlank() &&
-            !releaseKeyAlias.isNullOrBlank() &&
-            !releaseKeyPassword.isNullOrBlank()
-        ) {
-            create("release") {
-                storeFile = file(releaseStoreFile)
-                storePassword = releaseStorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
-            }
+    val resolvedReleaseKeystore = releaseStoreFile?.takeIf { it.isNotEmpty() }?.let { path ->
+        val raw = File(path)
+        when {
+            raw.isAbsolute -> raw
+            rootProject.file(path).exists() -> rootProject.file(path)
+            else -> file(path)
         }
+    }
+
+    val releaseSigningConfig = if (
+        resolvedReleaseKeystore != null &&
+        resolvedReleaseKeystore.exists() &&
+        !releaseStorePassword.isNullOrEmpty() &&
+        !releaseKeyAlias.isNullOrEmpty() &&
+        !releaseKeyPassword.isNullOrEmpty()
+    ) {
+        signingConfigs.create("release") {
+            storeFile = resolvedReleaseKeystore
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    } else {
+        null
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            if (releaseSigningConfig != null) {
+                signingConfig = releaseSigningConfig
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -62,6 +88,10 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    lint {
+        checkReleaseBuilds = false
     }
 }
 

@@ -110,16 +110,16 @@ MyPrinter/
 - **Android SDK**: `compileSdk 35`, `minSdk 26` (Android 8.0+)
 - **Gradle**: `8.13` (included via `./gradlew`)
 
-### Build, Test & Deploy onto Connected Phone
+### Build, Test & Deploy Production APK onto Connected Phone
 
 ```powershell
-# Using the workspace helper script (runs unit tests, builds APK, installs via adb & checks logcat)
+# Using the workspace helper script (runs unit tests, builds signed production app-release.apk, installs via adb & checks logcat)
 powershell -ExecutionPolicy Bypass -File .agents/skills/myprinter-ui-and-build/scripts/build_and_deploy.ps1
 
-# Or manually with Gradle + ADB
+# Or manually with Gradle + ADB (using MYPRINTER_RELEASE_* env vars or gitignored keystore.properties)
 $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
-.\gradlew.bat testDebugUnitTest assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+.\gradlew.bat testDebugUnitTest assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
 ### AI Agent Skills Included in Repository
