@@ -103,7 +103,7 @@ fun ScannedDocumentsTabScreen(
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 16.dp,
+            top = bottomPadding.calculateTopPadding() + 12.dp,
             bottom = bottomPadding.calculateBottomPadding() + 88.dp
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)

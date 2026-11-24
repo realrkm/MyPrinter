@@ -1,11 +1,18 @@
 package com.myprinter.app.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
+import androidx.core.view.WindowCompat
 
 val HpRoyalBlue = Color(0xFF2955E7)
 val HpSoftBlueBg = Color(0xFFEEF1F8)
@@ -49,13 +56,50 @@ private val DarkColors = darkColorScheme(
     outline = Color(0xFF343F59)
 )
 
+private val BaseTypography = Typography()
+private val CleanSansTypography = Typography(
+    displayLarge = BaseTypography.displayLarge.copy(fontFamily = FontFamily.SansSerif),
+    displayMedium = BaseTypography.displayMedium.copy(fontFamily = FontFamily.SansSerif),
+    displaySmall = BaseTypography.displaySmall.copy(fontFamily = FontFamily.SansSerif),
+    headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = FontFamily.SansSerif),
+    headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = FontFamily.SansSerif),
+    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = FontFamily.SansSerif),
+    titleLarge = BaseTypography.titleLarge.copy(fontFamily = FontFamily.SansSerif),
+    titleMedium = BaseTypography.titleMedium.copy(fontFamily = FontFamily.SansSerif),
+    titleSmall = BaseTypography.titleSmall.copy(fontFamily = FontFamily.SansSerif),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = FontFamily.SansSerif),
+    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = FontFamily.SansSerif),
+    bodySmall = BaseTypography.bodySmall.copy(fontFamily = FontFamily.SansSerif),
+    labelLarge = BaseTypography.labelLarge.copy(fontFamily = FontFamily.SansSerif),
+    labelMedium = BaseTypography.labelMedium.copy(fontFamily = FontFamily.SansSerif),
+    labelSmall = BaseTypography.labelSmall.copy(fontFamily = FontFamily.SansSerif)
+)
+
 @Composable
 fun MyPrinterTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
+    val colorScheme = if (darkTheme) DarkColors else LightColors
+    val view = LocalView.current
+
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            @Suppress("DEPRECATION")
+            window.statusBarColor = colorScheme.background.toArgb()
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = colorScheme.surface.toArgb()
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
+
     MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
+        colorScheme = colorScheme,
+        typography = CleanSansTypography,
         content = content
     )
 }

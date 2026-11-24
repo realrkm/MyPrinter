@@ -121,7 +121,7 @@ fun HomeDashboardScreen(
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 14.dp,
+            top = bottomPadding.calculateTopPadding() + 12.dp,
             bottom = bottomPadding.calculateBottomPadding() + 88.dp
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -465,12 +465,14 @@ private fun PrinterHeroSection(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                 Text(
                     text = activePrinter?.nickname ?: "MyPrinter",
-                    fontSize = 26.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = activePrinter?.modelName ?: "No Wi-Fi printer connected yet",
