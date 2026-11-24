@@ -651,7 +651,11 @@ class IppClient(private val context: Context) {
         }
 
         val uuid = attrs["printer-uuid"]?.firstOrNull()?.removePrefix("urn:uuid:").orEmpty()
-        val ewsUrl = attrs["printer-more-info"]?.firstOrNull() ?: "http://$host/"
+        val ewsUrl = WifiNetworkHelper.normalizePrinterEwsUrl(
+            rawUrl = attrs["printer-more-info"]?.firstOrNull(),
+            ipAddress = host,
+            preferHttps = true
+        )
 
         return IppPrinterStatus(
             isOnline = true,

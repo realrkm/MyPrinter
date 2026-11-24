@@ -160,6 +160,7 @@ private fun MyPrinterRootApp(
     val docs by viewModel.scannedDocuments.collectAsStateWithLifecycle()
     val jobs by viewModel.recentJobs.collectAsStateWithLifecycle()
     val shortcuts by viewModel.shortcuts.collectAsStateWithLifecycle()
+    val overrideEwsUrl by viewModel.overrideEwsUrl.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collect { msg ->
@@ -215,7 +216,11 @@ private fun MyPrinterRootApp(
                         onPrintDiagnosticTestPage = { viewModel.printDiagnosticTestPage() },
                         onOpenPrinterSettings = { navController.navigate("printer_settings") },
                         onOpenPrinterInformation = { navController.navigate("printer_info") },
-                        onOpenEwsWebConsole = { navController.navigate("printer_ews") },
+                        onOpenEwsWebConsole = {
+                            if (viewModel.prepareEwsNavigation(null)) {
+                                navController.navigate("printer_ews")
+                            }
+                        },
                         bottomPadding = innerPadding
                     )
                 }
@@ -413,18 +418,28 @@ private fun MyPrinterRootApp(
                         PrinterSettingsScreen(
                             printer = activePrinter,
                             onSave = { viewModel.savePrinterSettings(it) },
-                            onOpenEws = { navController.navigate("printer_ews") },
+                            onOpenEws = { configuredEwsUrl ->
+                                if (viewModel.prepareEwsNavigation(configuredEwsUrl)) {
+                                    navController.navigate("printer_ews")
+                                }
+                            },
                             onBack = { navController.popBackStack() }
                         )
                     }
                 }
 
                 composable("printer_ews") {
-                    val url = liveState.ewsUrl ?: activePrinter?.let { "http://${it.ipAddress}/" } ?: "http://127.0.0.1/"
+                    val resolvedUrl = overrideEwsUrl
+                        ?: activePrinter?.resolvedEwsUrl()
+                        ?: liveState.ewsUrl
+                        ?: "https://127.0.0.1/"
                     PrinterEwsScreen(
                         printerName = activePrinter?.nickname ?: "Printer",
-                        ewsUrl = url,
-                        onBack = { navController.popBackStack() }
+                        ewsUrl = resolvedUrl,
+                        onBack = {
+                            viewModel.clearEwsOverride()
+                            navController.popBackStack()
+                        }
                     )
                 }
             }

@@ -4,7 +4,14 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Uri
+import android.net.http.SslError
+import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -32,10 +39,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ElectricBolt
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,6 +55,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,6 +64,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -815,11 +827,12 @@ fun PrintDashboardScreen(
 fun PrinterSettingsScreen(
     printer: SavedPrinterEntity,
     onSave: (SavedPrinterEntity) -> Unit,
-    onOpenEws: () -> Unit,
+    onOpenEws: (String) -> Unit,
     onBack: () -> Unit
 ) {
     var nickname by remember(printer) { mutableStateOf(printer.nickname) }
     var ipAddress by remember(printer) { mutableStateOf(printer.ipAddress) }
+    var ewsUrl by remember(printer) { mutableStateOf(printer.resolvedEwsUrl()) }
     var ippPortText by remember(printer) { mutableStateOf(printer.ippPort.toString()) }
     var ippPath by remember(printer) { mutableStateOf(printer.ippPath) }
     var paperSize by remember(printer) { mutableStateOf(printer.defaultPaperSize) }
@@ -861,8 +874,22 @@ fun PrinterSettingsScreen(
                             )
                             OutlinedTextField(
                                 value = ipAddress,
-                                onValueChange = { ipAddress = it },
+                                onValueChange = { newIp ->
+                                    val prevHttps = "https://${ipAddress.trim()}/"
+                                    val prevHttp = "http://${ipAddress.trim()}/"
+                                    ipAddress = newIp
+                                    if (ewsUrl.isBlank() || ewsUrl == prevHttps || ewsUrl == prevHttp) {
+                                        ewsUrl = "https://${newIp.trim()}/"
+                                    }
+                                },
                                 label = { Text("LAN Wi-Fi IP Address") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = ewsUrl,
+                                onValueChange = { ewsUrl = it },
+                                label = { Text("Embedded Web Server (EWS) URL") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -954,12 +981,18 @@ fun PrinterSettingsScreen(
                             }
 
                             Spacer(Modifier.height(4.dp))
+                            val normalizedSettingsEws = WifiNetworkHelper.normalizePrinterEwsUrl(
+                                rawUrl = ewsUrl,
+                                ipAddress = ipAddress.trim(),
+                                preferHttps = !ewsUrl.trim().startsWith("http://", ignoreCase = true)
+                            )
                             Button(
                                 onClick = {
                                     onSave(
                                         printer.copy(
                                             nickname = nickname.trim().ifBlank { "My Printer" },
                                             ipAddress = ipAddress.trim(),
+                                            ewsUrl = normalizedSettingsEws,
                                             ippPort = ippPortText.toIntOrNull() ?: 631,
                                             ippPath = ippPath.trim().ifBlank { "/ipp/print" },
                                             defaultPaperSize = paperSize,
@@ -979,7 +1012,7 @@ fun PrinterSettingsScreen(
                             }
 
                             OutlinedButton(
-                                onClick = onOpenEws,
+                                onClick = { onOpenEws(normalizedSettingsEws) },
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1000,31 +1033,164 @@ fun PrinterEwsScreen(
     ewsUrl: String,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    var currentUrl by remember(ewsUrl) { mutableStateOf(ewsUrl) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    // Bind process routing to the active Wi-Fi LAN interface while viewing the printer's local EWS
+    // so WebView reaches local HTTPS printer IPs (e.g. https://192.168.100.15/) even if mobile data is active.
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val wifiNet = WifiNetworkHelper.findWifiNetwork(context)
+        if (cm != null && wifiNet != null) {
+            runCatching { cm.bindProcessToNetwork(wifiNet) }
+        }
+        onDispose {
+            runCatching { cm?.bindProcessToNetwork(null) }
+        }
+    }
+
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            HpSubScreenHeader(title = "$printerName console", onBack = onBack)
+            HpSubScreenHeader(
+                title = "$printerName console",
+                onBack = onBack,
+                trailing = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HpCircleIconButton(
+                            icon = Icons.Default.Refresh,
+                            contentDescription = "Reload EWS",
+                            onClick = { webViewRef?.reload() }
+                        )
+                        HpCircleIconButton(
+                            icon = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open EWS in browser",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(context, "Unable to open browser", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                    }
+                }
+            )
+
+            // Active printer EWS HTTPS address bar
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.White,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = if (currentUrl.startsWith("https://", ignoreCase = true)) Color(0xFF129A52)
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = currentUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (loadProgress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { loadProgress / 100f },
+                    color = HpElectricBlue,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        webViewRef = this
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                loadProgress = newProgress
+                            }
+                        }
+
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): Boolean {
-                                val host = request?.url?.host.orEmpty()
-                                return !WifiNetworkHelper.isLanHost(host)
+                                val targetUri = request?.url ?: return true
+                                val host = targetUri.host.orEmpty()
+                                return if (WifiNetworkHelper.isLanHost(host)) {
+                                    currentUrl = targetUri.toString()
+                                    false
+                                } else {
+                                    true
+                                }
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (!url.isNullOrBlank()) {
+                                    currentUrl = url
+                                }
+                            }
+
+                            @SuppressLint("WebViewClientOnReceivedSslError")
+                            override fun onReceivedSslError(
+                                view: WebView?,
+                                handler: SslErrorHandler?,
+                                error: SslError?
+                            ) {
+                                val sslHost = runCatching {
+                                    Uri.parse(error?.url.orEmpty()).host.orEmpty()
+                                }.getOrDefault("").ifBlank {
+                                    runCatching { Uri.parse(ewsUrl).host.orEmpty() }.getOrDefault("")
+                                }
+                                if (WifiNetworkHelper.isLanHost(sslHost)) {
+                                    handler?.proceed()
+                                } else {
+                                    handler?.cancel()
+                                }
                             }
                         }
                         loadUrl(ewsUrl)
+                    }
+                },
+                update = { webView ->
+                    webViewRef = webView
+                    if (webView.url == null && ewsUrl.isNotBlank()) {
+                        webView.loadUrl(ewsUrl)
                     }
                 }
             )

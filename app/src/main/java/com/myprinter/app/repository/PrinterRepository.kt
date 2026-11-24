@@ -121,12 +121,18 @@ class PrinterRepository(private val context: Context) {
                     (sp.discoveryName.isNotBlank() && d.discoveryName.equals(sp.discoveryName, ignoreCase = true))
             }
             if (match != null && match.ipAddress != sp.ipAddress) {
+                val updatedEws = WifiNetworkHelper.normalizePrinterEwsUrl(
+                    rawUrl = sp.ewsUrl.ifBlank { match.ewsUrl },
+                    ipAddress = match.ipAddress,
+                    preferHttps = !sp.ewsUrl.startsWith("http://", ignoreCase = true)
+                )
                 val updated = sp.copy(
                     ipAddress = match.ipAddress,
                     ippPort = match.ippPort,
                     ippPath = match.ippPath,
                     esclPort = match.esclPort ?: sp.esclPort,
-                    esclPath = match.esclPath ?: sp.esclPath
+                    esclPath = match.esclPath ?: sp.esclPath,
+                    ewsUrl = updatedEws
                 )
                 printerDao.updatePrinter(updated)
             }
@@ -142,7 +148,17 @@ class PrinterRepository(private val context: Context) {
                 (discovered.uuid.isNotBlank() && it.uuid == discovered.uuid)
         }
         printerDao.clearDefaultFlags()
+        val discoveredEws = discovered.ewsUrl.ifBlank { "https://${discovered.ipAddress}/" }
         val id = if (existing != null) {
+            val resolvedEws = if (existing.ewsUrl.isBlank() || existing.ipAddress != discovered.ipAddress) {
+                discoveredEws
+            } else {
+                WifiNetworkHelper.normalizePrinterEwsUrl(
+                    rawUrl = existing.ewsUrl,
+                    ipAddress = discovered.ipAddress,
+                    preferHttps = !existing.ewsUrl.startsWith("http://", ignoreCase = true)
+                )
+            }
             val updated = existing.copy(
                 nickname = customNickname?.takeIf { it.isNotBlank() } ?: existing.nickname,
                 modelName = discovered.modelName.ifBlank { existing.modelName },
@@ -156,6 +172,7 @@ class PrinterRepository(private val context: Context) {
                 uuid = discovered.uuid.ifBlank { existing.uuid },
                 serialNumber = discovered.serialNumber.ifBlank { existing.serialNumber },
                 productNumber = discovered.productNumber.ifBlank { existing.productNumber },
+                ewsUrl = resolvedEws,
                 isDefault = true,
                 lastConnectedAt = System.currentTimeMillis()
             )
@@ -176,6 +193,7 @@ class PrinterRepository(private val context: Context) {
                 uuid = discovered.uuid,
                 serialNumber = discovered.serialNumber,
                 productNumber = discovered.productNumber,
+                ewsUrl = discoveredEws,
                 isDefault = true
             )
             printerDao.insertPrinter(entity)
@@ -220,12 +238,16 @@ class PrinterRepository(private val context: Context) {
         val hpJobsDeferred = async {
             hpClient.fetchHpJobList(printer.ipAddress)
         }
+        val ewsDeferred = async {
+            WifiNetworkHelper.probePreferredEwsUrl(context, printer.ipAddress)
+        }
 
         val ippStatus = ippDeferred.await()
         val hpDetails = hpDeferred.await()
         val scanCaps = scanDeferred.await()
         val ippActiveJobs = ippJobsDeferred.await().filter { it.isActive }
         val hpActiveJobs = hpJobsDeferred.await().filter { it.isActive }
+        val probedEwsUrl = ewsDeferred.await()
 
         val mergedPool = buildList {
             val localTitle = inFlightJobTitle
@@ -295,6 +317,15 @@ class PrinterRepository(private val context: Context) {
             ?: printer.discoveryName.takeIf { it.isNotBlank() }
             ?: ippStatus?.printerName.orEmpty()
 
+        val hasCustomEwsPathOrPort = printer.ewsUrl.isNotBlank() &&
+            printer.ewsUrl != "https://${printer.ipAddress}/" &&
+            printer.ewsUrl != "http://${printer.ipAddress}/"
+        val resolvedPrinterEwsUrl = if (hasCustomEwsPathOrPort) {
+            printer.resolvedEwsUrl()
+        } else {
+            probedEwsUrl
+        }
+
         val updatedEntity = printer.copy(
             modelName = hpDetails?.modelName?.takeIf { it.isNotBlank() }
                 ?: ippStatus?.makeAndModel?.takeIf { it.isNotBlank() }
@@ -305,6 +336,7 @@ class PrinterRepository(private val context: Context) {
                 ?: printer.serialNumber,
             productNumber = hpDetails?.productNumber?.takeIf { it.isNotBlank() } ?: printer.productNumber,
             uuid = ippStatus?.uuid?.takeIf { it.isNotBlank() } ?: printer.uuid,
+            ewsUrl = resolvedPrinterEwsUrl,
             esclPort = resolvedEsclPort,
             esclPath = resolvedEsclPath,
             supportsScan = scanCaps != null || printer.supportsScan,
@@ -346,7 +378,7 @@ class PrinterRepository(private val context: Context) {
             scannerCapabilities = scanCaps,
             hpDetails = hpDetails ?: _liveState.value.hpDetails,
             activePoolJobs = mergedPool,
-            ewsUrl = ippStatus?.ewsUrl ?: "http://${printer.ipAddress}/",
+            ewsUrl = resolvedPrinterEwsUrl,
             lastCheckedAt = System.currentTimeMillis()
         )
         _liveState.value = newState

@@ -38,7 +38,7 @@
   - **General**: Live *Name*, *Status*, *Model Name*, *Connection type*, *Connection status*, *IP Address*, *Host Name*, *Product Number*, *Serial Number*, *Service ID*, *Firmware Version*, *Country/Region*, and *Language*.
   - **Network**: Live **Wireless** (*On/Off*, *Status*, *Bonjour Name*, *IP Address*, decoded *Network Name (SSID)*, *MAC Address*, *Host Name*), **Ethernet** (*Status*), and **Wi-Fi Direct** (*Status*).
   - **Reports**: One-tap printing for *Printer status report*, *Network Configuration Page*, *PQ Diagnostics Report*, *Wireless Test Report*, and *Web Access Report* via native HP `POST /DevMgmt/InternalPrintDyn.xml` (with IPP PDF fallback for non-HP printers).
-- **1-Tap Shortcuts, Diagnostics & Scanned PDFs Hub**: Preloaded smart shortcuts (*1-Tap B&W PDF*, *Scan & Share*, *2-Sided ID Card on 1 Page*, *Quick Copy*) + custom shortcuts, LAN-restricted **Embedded Web Server (EWS)** console, and a dedicated **Scanned documents** library tab with thumbnails, OCR search, Share, Print, and `Downloads/MyPrinter` export.
+- **1-Tap Shortcuts, Diagnostics & Scanned PDFs Hub**: Preloaded smart shortcuts (*1-Tap B&W PDF*, *Scan & Share*, *2-Sided ID Card on 1 Page*, *Quick Copy*) + custom shortcuts, per-printer HTTPS **Embedded Web Server (EWS)** console (e.g., `https://<printer-ip>/` synced automatically to each connected printer's IP and settings), and a dedicated **Scanned documents** library tab with thumbnails, OCR search, Share, Print, and `Downloads/MyPrinter` export.
 
 ---
 
@@ -49,7 +49,7 @@ flowchart TD
     UI["HP-Styled Jetpack Compose UI + Bundled Sans-Serif Font"] --> VM["MainViewModel (StateFlow)"]
     SysPrint["Android System PrintService & Share Intents"] --> Repo["PrinterRepository"]
     VM --> Repo
-    Repo --> Room["Room Local DB v3 (Printers, Scanned PDFs, Jobs, Shortcuts)"]
+    Repo --> Room["Room Local DB v4 (Printers, Scanned PDFs, Jobs, Shortcuts)"]
     Repo --> Net["WifiNetworkHelper (Pooled Keep-Alive) & PrinterDiscoveryManager"]
     Repo --> IPP["IppClient + PwgRasterEncoder (Print, Get-Jobs, Cancel-Job)"]
     Repo --> ESCL["EsclScannerClient (Parallel Probe + Zero-Copy Disk Stream)"]

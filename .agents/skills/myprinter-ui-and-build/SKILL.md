@@ -36,12 +36,12 @@ MyPrinter uses Jetpack Compose (Material 3) styled after the modern HP App UI, b
 - `"scan_studio"` (`Scan preview` with `+ Add`, `Rotate`, `DPI` pills, `...` menu, and bottom `Print` / `Share/Save` / `Shortcuts` dock) -> `"camera_capture"`
 - `"print_preview"` (`Print preview` framed sheet + bottom rounded drawer)
 - `"shortcuts"` (`1-Tap Shortcuts`), `"jobs"` (`Print dashboard` with 4s live status & print pool cancel controls)
-- `"printer_settings"` (`Saved preferences`), `"printer_ews"` (LAN-restricted `WebView` EWS console)
+- `"printer_settings"` (`Saved preferences` including per-printer `ewsUrl`), `"printer_ews"` (LAN-restricted `WebView` EWS console opening the connected printer's `https://<ipAddress>/` with Wi-Fi network binding and LAN-scoped self-signed TLS support)
 - `"printer_info"` (`<- Back`) -> `"printer_info_general"`, `"printer_info_network"`, `"printer_info_reports"` (each with `<- Printer Information` back pill)
 
 ## 3. Room Database Evolution (`AppDatabase.kt`)
 
-- Current schema version: `version = 3` (`myprinter_local.db`), defaulting saved printers and shortcuts to `A4` (`iso_a4_210x297mm`), `Best` (`defaultPrintQuality = 5`), and `600 DPI` (`defaultScanDpi = 600`).
+- Current schema version: `version = 4` (`myprinter_local.db`), storing per-printer HTTPS EWS URLs (`ewsUrl`, e.g., `https://192.168.100.15/`) and defaulting saved printers and shortcuts to `A4` (`iso_a4_210x297mm`), `Best` (`defaultPrintQuality = 5`), and `600 DPI` (`defaultScanDpi = 600`).
 - Whenever adding columns or changing defaults on `SavedPrinterEntity`, `ScannedDocumentEntity`, `PrintScanJobEntity`, or `ShortcutEntity`:
   1. Increment `version` in `@Database(...)`.
   2. Add an explicit `Migration(old, new)` to `.addMigrations(...)` so existing saved printers, nicknames, and scanned PDFs on the user's phone are preserved across installs.

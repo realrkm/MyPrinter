@@ -33,7 +33,8 @@ data class DiscoveredPrinter(
     val supportsScan: Boolean = false,
     val uuid: String = "",
     val serialNumber: String = "",
-    val productNumber: String = ""
+    val productNumber: String = "",
+    val ewsUrl: String = ""
 )
 
 class PrinterDiscoveryManager(private val context: Context) {
@@ -126,8 +127,8 @@ class PrinterDiscoveryManager(private val context: Context) {
             .substringBefore(":")
         if (host.isBlank()) return@withContext null
 
-        // Run IPP, eSCL, and HP LEDM probes concurrently instead of sequentially
-        val (ippPairAndStatus, scannerCaps, hpDetails) = coroutineScope {
+        // Run IPP, eSCL, HP LEDM, and HTTPS EWS probes concurrently instead of sequentially
+        val (ippPairAndStatus, scannerCaps, hpAndEws) = coroutineScope {
             val ippJob = async {
                 val ep = ippClient.findWorkingIppEndpoint(host)
                 val port = ep?.first ?: 631
@@ -138,12 +139,15 @@ class PrinterDiscoveryManager(private val context: Context) {
             }
             val esclJob = async { esclClient.discoverScannerEndpoint(host) }
             val hpJob = async { hpClient.fetchHpDetails(host) }
-            Triple(ippJob.await(), esclJob.await(), hpJob.await())
+            val ewsJob = async { WifiNetworkHelper.probePreferredEwsUrl(context, host) }
+            Triple(ippJob.await(), esclJob.await(), Pair(hpJob.await(), ewsJob.await()))
         }
 
         val ippPort = ippPairAndStatus.first
         val ippPath = ippPairAndStatus.second
         val ippStatus = ippPairAndStatus.third
+        val hpDetails = hpAndEws.first
+        val resolvedEwsUrl = hpAndEws.second
 
         val raw9100Open = if (ippStatus == null && scannerCaps == null && hpDetails == null) {
             isTcpPortOpen(host, 9100, 350)
@@ -179,7 +183,8 @@ class PrinterDiscoveryManager(private val context: Context) {
             supportsScan = scannerCaps != null,
             uuid = ippStatus?.uuid.orEmpty(),
             serialNumber = hpDetails?.serialNumber?.ifBlank { scannerCaps?.serialNumber.orEmpty() }.orEmpty(),
-            productNumber = hpDetails?.productNumber.orEmpty()
+            productNumber = hpDetails?.productNumber.orEmpty(),
+            ewsUrl = resolvedEwsUrl
         )
         mergeDiscoveredPrinter(found)
         found
@@ -260,6 +265,7 @@ class PrinterDiscoveryManager(private val context: Context) {
                     val isScanService = serviceType.contains("_uscan")
                     val rp = txt("rp")?.let { if (it.startsWith("/")) it else "/$it" }
                     val rs = txt("rs")?.trim('/') ?: "eSCL"
+                    val adminUrl = WifiNetworkHelper.normalizePrinterEwsUrl(txt("adminurl"), hostAddr, preferHttps = true)
 
                     scope.launch {
                         val base = DiscoveredPrinter(
@@ -272,7 +278,8 @@ class PrinterDiscoveryManager(private val context: Context) {
                             esclPort = if (isScanService) resolved.port else null,
                             esclPath = if (isScanService) rs else null,
                             supportsScan = isScanService || txt("Scan")?.equals("T", true) == true,
-                            uuid = uuid
+                            uuid = uuid,
+                            ewsUrl = adminUrl
                         )
                         mergeDiscoveredPrinter(base)
                         probeHost(hostAddr)
@@ -305,7 +312,8 @@ class PrinterDiscoveryManager(private val context: Context) {
                     supportsScan = existing.supportsScan || incoming.supportsScan,
                     uuid = incoming.uuid.ifBlank { existing.uuid },
                     serialNumber = incoming.serialNumber.ifBlank { existing.serialNumber },
-                    productNumber = incoming.productNumber.ifBlank { existing.productNumber }
+                    productNumber = incoming.productNumber.ifBlank { existing.productNumber },
+                    ewsUrl = incoming.ewsUrl.ifBlank { existing.ewsUrl }
                 )
                 current.toMutableList().also { it[idx] = merged }
             }

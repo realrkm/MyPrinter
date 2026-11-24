@@ -110,6 +110,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isProbingManualIp = MutableStateFlow(false)
     val isProbingManualIp: StateFlow<Boolean> = _isProbingManualIp.asStateFlow()
 
+    private val _overrideEwsUrl = MutableStateFlow<String?>(null)
+    val overrideEwsUrl: StateFlow<String?> = _overrideEwsUrl.asStateFlow()
+
     init {
         viewModelScope.launch {
             savedPrinters.collect { list ->
@@ -193,6 +196,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repo.refreshPrinterStatus(updated)
             _toastEvents.tryEmit("Saved default settings for ${updated.nickname}")
         }
+    }
+
+    fun prepareEwsNavigation(customUrl: String? = null): Boolean {
+        val printer = activePrinter()
+        if (printer == null && customUrl.isNullOrBlank()) {
+            _toastEvents.tryEmit("Connect a Wi-Fi printer first to open its EWS console")
+            return false
+        }
+        _overrideEwsUrl.value = customUrl?.takeIf { it.isNotBlank() }
+        return true
+    }
+
+    fun clearEwsOverride() {
+        _overrideEwsUrl.value = null
     }
 
     fun removePrinter(printer: SavedPrinterEntity) {

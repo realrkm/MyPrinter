@@ -2,6 +2,7 @@ package com.myprinter.app.data
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.myprinter.app.network.WifiNetworkHelper
 
 @Entity(tableName = "saved_printers")
 data class SavedPrinterEntity(
@@ -19,6 +20,7 @@ data class SavedPrinterEntity(
     val uuid: String = "",
     val serialNumber: String = "",
     val productNumber: String = "",
+    val ewsUrl: String = "",
     val isDefault: Boolean = false,
     val lastConnectedAt: Long = System.currentTimeMillis(),
     // Saved default print & scan settings per printer
@@ -32,7 +34,16 @@ data class SavedPrinterEntity(
     val cachedBlackInkLevel: Int = -1,
     val cachedColorInkLevel: Int = -1,
     val supplyUpdatedAt: Long = 0L
-)
+) {
+    fun resolvedEwsUrl(): String {
+        val preferHttps = !ewsUrl.trim().startsWith("http://", ignoreCase = true)
+        return WifiNetworkHelper.normalizePrinterEwsUrl(
+            rawUrl = ewsUrl.ifBlank { null },
+            ipAddress = ipAddress,
+            preferHttps = preferHttps
+        )
+    }
+}
 
 @Entity(tableName = "scanned_documents")
 data class ScannedDocumentEntity(

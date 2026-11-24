@@ -80,4 +80,33 @@ class LanProtocolUnitTest {
         assertEquals(5, jobReq.quality)
         assertEquals(300, jobReq.dpi)
     }
+
+    @Test
+    fun printerEwsUrl_resolvesHttpsPerConnectedPrinterSettings() {
+        val deskjet = SavedPrinterEntity(
+            modelName = "HP DeskJet 2700",
+            discoveryName = "HP DeskJet 2700 series",
+            ipAddress = "192.168.100.15"
+        )
+        assertEquals("https://192.168.100.15/", deskjet.resolvedEwsUrl())
+
+        val officePrinter = SavedPrinterEntity(
+            modelName = "HP OfficeJet Pro",
+            discoveryName = "OfficeJet",
+            ipAddress = "10.0.0.48"
+        )
+        assertEquals("https://10.0.0.48/", officePrinter.resolvedEwsUrl())
+
+        // Rewrites mDNS .local. IPP printer-more-info URLs to the connected printer's HTTPS IP
+        assertEquals(
+            "https://192.168.100.15/",
+            WifiNetworkHelper.normalizePrinterEwsUrl("http://HP1262EC.local./#hId-pgAirPrint", "192.168.100.15")
+        )
+
+        // Updates host automatically when DHCP assigns a new IP to a saved printer
+        assertEquals(
+            "https://192.168.100.28:8443/ews",
+            WifiNetworkHelper.normalizePrinterEwsUrl("https://192.168.100.15:8443/ews", "192.168.100.28")
+        )
+    }
 }
