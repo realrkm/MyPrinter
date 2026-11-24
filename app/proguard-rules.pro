@@ -1,0 +1,3 @@
+-keep class com.myprinter.app.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

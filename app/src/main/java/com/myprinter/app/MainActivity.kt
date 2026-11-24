@@ -1,0 +1,449 @@
+package com.myprinter.app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FolderCopy
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.myprinter.app.network.ScanColorMode
+import com.myprinter.app.ui.screens.CameraCaptureScreen
+import com.myprinter.app.ui.screens.HomeDashboardScreen
+import com.myprinter.app.ui.screens.PrintDashboardScreen
+import com.myprinter.app.ui.screens.PrintPreviewScreen
+import com.myprinter.app.ui.screens.PrinterDiscoveryScreen
+import com.myprinter.app.ui.screens.PrinterEwsScreen
+import com.myprinter.app.ui.screens.PrinterSettingsScreen
+import com.myprinter.app.ui.screens.ScanStudioScreen
+import com.myprinter.app.ui.screens.ScannedDocumentsTabScreen
+import com.myprinter.app.ui.screens.ShortcutsScreen
+import com.myprinter.app.ui.theme.HpRoyalBlue
+import com.myprinter.app.ui.theme.MyPrinterTheme
+import com.myprinter.app.viewmodel.MainViewModel
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val initialRoute = consumeIncomingPrintOrScanIntent(intent)
+
+        setContent {
+            MyPrinterTheme {
+                MyPrinterRootApp(
+                    viewModel = viewModel,
+                    startDestination = initialRoute ?: "home"
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeIncomingPrintOrScanIntent(intent)
+    }
+
+    private fun consumeIncomingPrintOrScanIntent(intent: Intent?): String? {
+        if (intent == null) return null
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val streamUri = parcelableExtraUri(intent)
+                if (streamUri != null) {
+                    viewModel.preparePrintFromUri(streamUri)
+                    return "print_preview"
+                }
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (!sharedText.isNullOrBlank()) {
+                    viewModel.preparePrintFromSharedText(sharedText)
+                    return "print_preview"
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = parcelableExtraUriList(intent)
+                if (uris.isNotEmpty()) {
+                    viewModel.resetScanStudio()
+                    viewModel.addGalleryImagesToScanStudio(uris)
+                    return "scan_studio"
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val dataUri = intent.data
+                if (dataUri != null) {
+                    viewModel.preparePrintFromUri(dataUri)
+                    return "print_preview"
+                }
+            }
+        }
+        return null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun parcelableExtraUri(intent: Intent): Uri? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun parcelableExtraUriList(intent: Intent): List<Uri> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        } else {
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+        }
+    }
+}
+
+@Composable
+private fun MyPrinterRootApp(
+    viewModel: MainViewModel,
+    startDestination: String
+) {
+    val context = LocalContext.current
+    val navController: NavHostController = rememberNavController()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route ?: startDestination
+
+    val printers by viewModel.savedPrinters.collectAsStateWithLifecycle()
+    val activePrinter = printers.firstOrNull { it.isDefault } ?: printers.firstOrNull()
+    val liveState by viewModel.livePrinterState.collectAsStateWithLifecycle()
+    val discovered by viewModel.discoveredPrinters.collectAsStateWithLifecycle()
+    val isDiscovering by viewModel.isDiscovering.collectAsStateWithLifecycle()
+    val isProbingIp by viewModel.isProbingManualIp.collectAsStateWithLifecycle()
+    val scanState by viewModel.scanStudio.collectAsStateWithLifecycle()
+    val printState by viewModel.printStudio.collectAsStateWithLifecycle()
+    val docs by viewModel.scannedDocuments.collectAsStateWithLifecycle()
+    val jobs by viewModel.recentJobs.collectAsStateWithLifecycle()
+    val shortcuts by viewModel.shortcuts.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.toastEvents.collect { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val showBottomPill = currentRoute == "home" || currentRoute == "documents"
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize()
+    ) { innerPadding ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            NavHost(
+                navController = navController,
+                startDestination = startDestination,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                composable("home") {
+                    HomeDashboardScreen(
+                        printers = printers,
+                        activePrinter = activePrinter,
+                        liveState = liveState,
+                        wifiDiagnosticsProvider = { viewModel.getWifiDiagnostics() },
+                        onOpenDiscovery = { navController.navigate("discovery") },
+                        onRefreshPrinter = { viewModel.refreshActivePrinter() },
+                        onSelectPrinter = { viewModel.selectSavedPrinter(it) },
+                        onUpdateNickname = { p, name -> viewModel.updatePrinterNickname(p, name) },
+                        onRemovePrinter = { viewModel.removePrinter(it) },
+                        onPrinterScanClick = {
+                            viewModel.resetScanStudio()
+                            navController.navigate("scan_studio")
+                        },
+                        onCameraScanClick = {
+                            viewModel.resetScanStudio()
+                            navController.navigate("scan_studio")
+                            navController.navigate("camera_capture")
+                        },
+                        onPrintDocumentClick = {
+                            viewModel.updatePrintStudioConfig {
+                                it.copy(isPhotoMode = false, pdfFile = null, photoBitmap = null, documentTitle = "")
+                            }
+                            navController.navigate("print_preview")
+                        },
+                        onPrintPhotoClick = {
+                            viewModel.updatePrintStudioConfig {
+                                it.copy(
+                                    isPhotoMode = true,
+                                    pdfFile = null,
+                                    photoBitmap = null,
+                                    documentTitle = "",
+                                    mediaSize = "na_index-4x6_4x6in",
+                                    quality = 5
+                                )
+                            }
+                            navController.navigate("print_preview")
+                        },
+                        onCopyClick = {
+                            viewModel.resetScanStudio(copyMode = true)
+                            navController.navigate("scan_studio")
+                        },
+                        onShortcutsClick = { navController.navigate("shortcuts") },
+                        onPrintDashboardClick = { navController.navigate("jobs") },
+                        onPrintDiagnosticTestPage = { viewModel.printDiagnosticTestPage() },
+                        onOpenPrinterSettings = { navController.navigate("printer_settings") },
+                        onOpenEwsWebConsole = { navController.navigate("printer_ews") },
+                        bottomPadding = innerPadding
+                    )
+                }
+
+                composable("documents") {
+                    ScannedDocumentsTabScreen(
+                        documents = docs,
+                        onPrintDocument = { file, title ->
+                            viewModel.preparePrintFromPdfFile(file, title)
+                            navController.navigate("print_preview")
+                        },
+                        onExportDownloads = { viewModel.exportDocumentToDownloads(it) },
+                        onDeleteDocument = { viewModel.deleteDocument(it) },
+                        onStartNewScan = {
+                            viewModel.resetScanStudio()
+                            navController.navigate("scan_studio")
+                        },
+                        bottomPadding = innerPadding
+                    )
+                }
+
+                composable("discovery") {
+                    PrinterDiscoveryScreen(
+                        discoveredPrinters = discovered,
+                        isScanning = isDiscovering,
+                        isProbingManualIp = isProbingIp,
+                        wifiDiagnostics = viewModel.getWifiDiagnostics(),
+                        onStartScan = { viewModel.startLanDiscovery() },
+                        onConnectPrinter = { p ->
+                            viewModel.connectDiscoveredPrinter(p) {
+                                navController.popBackStack()
+                            }
+                        },
+                        onConnectManualIp = { ip, nick ->
+                            viewModel.connectManualIp(ip, nick) {
+                                navController.popBackStack()
+                            }
+                        },
+                        onBack = {
+                            viewModel.stopLanDiscovery()
+                            navController.popBackStack()
+                        }
+                    )
+                }
+
+                composable("scan_studio") {
+                    ScanStudioScreen(
+                        activePrinter = activePrinter,
+                        hasAdf = liveState.scannerCapabilities?.hasAdf == true,
+                        state = scanState,
+                        onUpdateState = { viewModel.updateScanStudioConfig(it) },
+                        onScanFromPrinter = { viewModel.triggerPrinterScanPage() },
+                        onOpenCamera = { navController.navigate("camera_capture") },
+                        onImportImages = { viewModel.addGalleryImagesToScanStudio(it) },
+                        onRotatePage = { viewModel.rotateSelectedScanPage() },
+                        onFilterSelected = { viewModel.setSelectedScanPageFilter(it) },
+                        onCropChanged = { viewModel.setSelectedScanPageCrop(it) },
+                        onMovePage = { viewModel.moveSelectedScanPage(it) },
+                        onDeletePage = { viewModel.deleteSelectedScanPage() },
+                        onSavePdf = {
+                            viewModel.finalizeScanToPdf(context) {
+                                navController.navigate("documents") {
+                                    popUpTo("home") { saveState = true }
+                                }
+                            }
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable("camera_capture") {
+                    CameraCaptureScreen(
+                        onBitmapCaptured = { bmp ->
+                            viewModel.addCapturedBitmapToScanStudio(bmp)
+                            navController.popBackStack()
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable("print_preview") {
+                    PrintPreviewScreen(
+                        activePrinter = activePrinter,
+                        state = printState,
+                        onPickUri = { uri ->
+                            viewModel.preparePrintFromUri(uri, forcePhotoMode = printState.isPhotoMode)
+                        },
+                        onOpenDiscovery = { navController.navigate("discovery") },
+                        onUpdateConfig = { viewModel.updatePrintStudioConfig(it) },
+                        onPrintNow = {
+                            viewModel.executePrintJob {
+                                navController.navigate("jobs")
+                            }
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable("shortcuts") {
+                    ShortcutsScreen(
+                        shortcuts = shortcuts,
+                        onRunShortcut = { sc ->
+                            val cm = runCatching { ScanColorMode.valueOf(sc.scanColorMode) }
+                                .getOrDefault(ScanColorMode.COLOR)
+                            viewModel.resetScanStudio(
+                                copyMode = sc.autoPrint || sc.actionType == "QUICK_COPY",
+                                idCardMode = sc.actionType == "ID_CARD_2SIDE",
+                                autoShare = sc.autoShare || sc.actionType == "SCAN_SHARE",
+                                presetColor = cm,
+                                presetDpi = sc.scanDpi,
+                                enableOcr = sc.enableOcr
+                            )
+                            navController.navigate("scan_studio")
+                            if (activePrinter != null) {
+                                viewModel.triggerPrinterScanPage()
+                            }
+                        },
+                        onCreateShortcut = { title, colorMode, dpi, share, print, ocr ->
+                            viewModel.addCustomShortcut(title, colorMode, dpi, share, print, ocr)
+                        },
+                        onDeleteShortcut = { viewModel.removeShortcut(it) },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable("jobs") {
+                    PrintDashboardScreen(
+                        jobs = jobs,
+                        onClearCompleted = { viewModel.clearCompletedJobs() },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable("printer_settings") {
+                    if (activePrinter != null) {
+                        PrinterSettingsScreen(
+                            printer = activePrinter,
+                            onSave = { viewModel.savePrinterSettings(it) },
+                            onOpenEws = { navController.navigate("printer_ews") },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                }
+
+                composable("printer_ews") {
+                    val url = liveState.ewsUrl ?: activePrinter?.let { "http://${it.ipAddress}/" } ?: "http://127.0.0.1/"
+                    PrinterEwsScreen(
+                        printerName = activePrinter?.nickname ?: "Printer",
+                        ewsUrl = url,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+            }
+
+            // Floating HP Smart-style Bottom Navigation Pill (Home + Scanned PDFs)
+            if (showBottomPill) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FloatingPillTab(
+                            selected = currentRoute == "home",
+                            icon = Icons.Default.Home,
+                            contentDesc = "Home Dashboard",
+                            onClick = {
+                                if (currentRoute != "home") {
+                                    navController.navigate("home") {
+                                        popUpTo("home") { inclusive = true }
+                                    }
+                                }
+                            }
+                        )
+                        FloatingPillTab(
+                            selected = currentRoute == "documents",
+                            icon = Icons.Default.FolderCopy,
+                            contentDesc = "Scanned PDFs",
+                            onClick = {
+                                if (currentRoute != "documents") {
+                                    navController.navigate("documents") {
+                                        popUpTo("home")
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingPillTab(
+    selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDesc: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(if (selected) HpRoyalBlue else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDesc,
+            tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
