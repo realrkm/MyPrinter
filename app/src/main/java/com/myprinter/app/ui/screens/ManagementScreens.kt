@@ -560,10 +560,26 @@ fun ShortcutsScreen(
 
 @Composable
 fun PrintDashboardScreen(
+    activePrinter: SavedPrinterEntity?,
+    liveState: com.myprinter.app.repository.LivePrinterState,
+    isCancelingJob: Boolean,
     jobs: List<PrintScanJobEntity>,
+    onRefreshStatusAndPool: () -> Unit,
+    onCancelPoolJob: (com.myprinter.app.repository.PrinterPoolJob) -> Unit,
+    onCancelAllPoolJobs: () -> Unit,
     onClearCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
+    // Poll live printer status and hardware print pool every 4 seconds while dashboard is open
+    LaunchedEffect(activePrinter?.id) {
+        if (activePrinter != null) {
+            while (true) {
+                onRefreshStatusAndPool()
+                kotlinx.coroutines.delay(4_000L)
+            }
+        }
+    }
+
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
             modifier = Modifier
@@ -580,8 +596,157 @@ fun PrintDashboardScreen(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 1. Live Current Printer Status Card
+                if (activePrinter != null) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(activePrinter.nickname, style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            "${activePrinter.modelName} • ${activePrinter.ipAddress}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (liveState.isOnline) Color(0xFFE7F6EE) else MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            text = if (liveState.isOnline) "Online" else "Offline",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (liveState.isOnline) Color(0xFF129A52) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "Current Status: ${liveState.detailedStatusText}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+
+                                if (liveState.supplies.isNotEmpty()) {
+                                    val inkSummary = liveState.supplies.joinToString(" • ") { s ->
+                                        if (s.levelPercent >= 0) "${s.name}: ${s.levelPercent}%" else s.name
+                                    }
+                                    Text(
+                                        text = inkSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedButton(
+                                        onClick = onRefreshStatusAndPool,
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(if (liveState.isChecking) "Checking..." else "Refresh status")
+                                    }
+                                    if (liveState.activePoolJobs.isNotEmpty()) {
+                                        Button(
+                                            onClick = onCancelAllPoolJobs,
+                                            enabled = !isCancelingJob,
+                                            shape = RoundedCornerShape(50),
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(if (isCancelingJob) "Canceling..." else "Cancel all (${liveState.activePoolJobs.size})")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Active Printer Pool (Spool Queue) Card with per-job Cancel
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Active printer pool (${liveState.activePoolJobs.size})",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                if (liveState.activePoolJobs.isEmpty()) {
+                                    Text(
+                                        text = "No active or queued print jobs in the printer pool.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    liveState.activePoolJobs.forEach { pJob ->
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(pJob.title, style = MaterialTheme.typography.titleSmall)
+                                                    Text(
+                                                        "${pJob.stateLabel} • ${pJob.subtitle}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(10.dp))
+                                                OutlinedButton(
+                                                    onClick = { onCancelPoolJob(pJob) },
+                                                    enabled = !isCancelingJob,
+                                                    shape = RoundedCornerShape(50),
+                                                    colors = ButtonDefaults.outlinedButtonColors(
+                                                        contentColor = MaterialTheme.colorScheme.error
+                                                    )
+                                                ) {
+                                                    Text("Cancel")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. App & Printer Job History
+                item {
+                    Text(
+                        text = "Recent job history",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+
                 if (jobs.isEmpty()) {
                     item {
                         Card(
@@ -589,7 +754,7 @@ fun PrintDashboardScreen(
                             colors = CardDefaults.cardColors(containerColor = Color.White)
                         ) {
                             Text(
-                                "No active or recent print and scan jobs.",
+                                "No recent print or scan history recorded yet.",
                                 modifier = Modifier.padding(22.dp),
                                 style = MaterialTheme.typography.bodyMedium
                             )
@@ -624,7 +789,7 @@ fun PrintDashboardScreen(
                                     shape = RoundedCornerShape(50),
                                     color = when (job.status) {
                                         "COMPLETED" -> MaterialTheme.colorScheme.secondaryContainer
-                                        "FAILED" -> MaterialTheme.colorScheme.errorContainer
+                                        "FAILED", "CANCELED" -> MaterialTheme.colorScheme.errorContainer
                                         else -> MaterialTheme.colorScheme.primaryContainer
                                     }
                                 ) {

@@ -107,6 +107,7 @@ fun HomeDashboardScreen(
     onPrintDashboardClick: () -> Unit,
     onPrintDiagnosticTestPage: () -> Unit,
     onOpenPrinterSettings: () -> Unit,
+    onOpenPrinterInformation: () -> Unit,
     onOpenEwsWebConsole: () -> Unit,
     bottomPadding: PaddingValues
 ) {
@@ -114,7 +115,6 @@ fun HomeDashboardScreen(
     var showConnectivityDialog by remember { mutableStateOf(false) }
     var showNicknameDialog by remember { mutableStateOf(false) }
     var showSwitcherDialog by remember { mutableStateOf(false) }
-    var showReportDialog by remember { mutableStateOf(false) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -315,8 +315,9 @@ fun HomeDashboardScreen(
             item {
                 HpProductInformationCard(
                     printer = activePrinter,
+                    bonjourName = liveState.hpDetails?.bonjourName,
                     onCopyValue = { label, value -> copyToClipboard(context, label, value) },
-                    onShowMoreInfo = { showReportDialog = true }
+                    onShowMoreInfo = onOpenPrinterInformation
                 )
             }
 
@@ -347,18 +348,20 @@ fun HomeDashboardScreen(
         val diag = remember(showConnectivityDialog) { wifiDiagnosticsProvider() }
         AlertDialog(
             onDismissRequest = { showConnectivityDialog = false },
-            title = { Text("Connectivity help") },
+            title = { Text(if (liveState.isOnline) "Current printer status" else "Connectivity help") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "• Phone Wi-Fi: ${if (diag.isWifiEnabled) "On" else "Off"}\n" +
-                            "• Phone LAN IP: ${diag.localIpAddress ?: "Not on Wi-Fi"}\n" +
+                        text = "• Status: ${liveState.detailedStatusText}\n" +
+                            "• Active Pool Jobs: ${liveState.activePoolJobs.size}\n" +
                             "• Printer IP: ${activePrinter?.ipAddress ?: "Not set"}\n" +
-                            "• Status: ${liveState.statusText}",
+                            "• Phone Wi-Fi IP: ${diag.localIpAddress ?: "Not on Wi-Fi"}",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
-                        text = "Make sure your phone and printer are connected to the same Wi-Fi network (or Wi-Fi Direct) and that the printer is awake.",
+                        text = if (liveState.isOnline)
+                            "Open Print Dashboard to monitor queued jobs in real time or cancel active print jobs."
+                        else "Make sure your phone and printer are connected to the same Wi-Fi network (or Wi-Fi Direct) and that the printer is awake.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -367,14 +370,16 @@ fun HomeDashboardScreen(
             confirmButton = {
                 Button(onClick = {
                     showConnectivityDialog = false
-                    onOpenDiscovery()
-                }) { Text("Connect to Wi-Fi") }
+                    if (liveState.isOnline) onPrintDashboardClick() else onOpenDiscovery()
+                }) {
+                    Text(if (liveState.isOnline) "Print pool & cancel" else "Connect to Wi-Fi")
+                }
             },
             dismissButton = {
                 TextButton(onClick = {
                     showConnectivityDialog = false
                     onRefreshPrinter()
-                }) { Text("Retry") }
+                }) { Text("Refresh") }
             }
         )
     }
@@ -446,30 +451,6 @@ fun HomeDashboardScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showSwitcherDialog = false }) { Text("Close") }
-            }
-        )
-    }
-
-    if (showReportDialog && activePrinter != null) {
-        AlertDialog(
-            onDismissRequest = { showReportDialog = false },
-            title = { Text("More information and reports") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Model: ${activePrinter.modelName}", fontWeight = FontWeight.Medium)
-                    Text("IPv4 Endpoint: ${activePrinter.ipAddress}:${activePrinter.ippPort}${activePrinter.ippPath}")
-                    Text("Scanner (eSCL): ${liveState.scannerCapabilities?.baseUrl ?: if (activePrinter.supportsScan) "Available" else "Not detected"}")
-                    Text("Color Support: ${if (liveState.supportsColor) "Color & Monochrome" else "Monochrome"}")
-                    Text("Two-Sided: ${if (liveState.supportsDuplex) "Automatic Duplex" else "One-sided"}")
-                    Text(
-                        "Formats: ${liveState.supportedFormats.joinToString().ifBlank { "IPP / PWG-Raster / JPEG" }}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showReportDialog = false }) { Text("Done") }
             }
         )
     }
@@ -841,57 +822,61 @@ private fun HpActionRow(
 @Composable
 private fun HpProductInformationCard(
     printer: SavedPrinterEntity,
+    bonjourName: String?,
     onCopyValue: (String, String) -> Unit,
     onShowMoreInfo: () -> Unit
 ) {
+    val resolvedDiscovery = bonjourName?.takeIf { it.isNotBlank() }
+        ?: printer.discoveryName.ifBlank { printer.modelName }
+
     HpSectionGroupCard(title = "Product information") {
         HpCopyRow(
             label = "Product number",
             value = printer.productNumber.ifBlank { "IPP / eSCL" },
             onCopy = { onCopyValue("Product number", printer.productNumber.ifBlank { printer.modelName }) }
         )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.padding(horizontal = 20.dp)
+        )
         HpCopyRow(
             label = "Serial number",
             value = printer.serialNumber.ifBlank { printer.uuid.take(10).uppercase().ifBlank { "—" } },
             onCopy = { onCopyValue("Serial number", printer.serialNumber.ifBlank { printer.uuid }) }
         )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        Row(
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.padding(horizontal = 20.dp)
+        )
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 15.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Printer name", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "This is the name you'll see\nin other applications.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.width(12.dp))
             Text(
-                text = printer.discoveryName.ifBlank { printer.modelName },
+                text = "Network discovery name",
                 style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.End,
-                modifier = Modifier.weight(0.9f)
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "This is the name you'll see in other\napplications.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = resolvedDiscovery,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        HpCopyRow(
-            label = "LAN IP address",
-            value = printer.ipAddress,
-            onCopy = { onCopyValue("LAN IP address", printer.ipAddress) }
-        )
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onShowMoreInfo)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(

@@ -15,6 +15,7 @@ import com.myprinter.app.data.ScannedDocumentEntity
 import com.myprinter.app.data.ShortcutEntity
 import com.myprinter.app.network.DiscoveredPrinter
 import com.myprinter.app.network.PrintJobRequest
+import com.myprinter.app.network.PrinterReportKind
 import com.myprinter.app.network.ScanColorMode
 import com.myprinter.app.network.ScanOutcome
 import com.myprinter.app.network.ScanPaperSize
@@ -598,6 +599,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 jobTypeLabel = "DIAGNOSTIC"
             )
             _toastEvents.tryEmit(res.message)
+        }
+    }
+
+    private val _activePrintingReport = MutableStateFlow<PrinterReportKind?>(null)
+    val activePrintingReport: StateFlow<PrinterReportKind?> = _activePrintingReport.asStateFlow()
+
+    private val _isCancelingPoolJob = MutableStateFlow(false)
+    val isCancelingPoolJob: StateFlow<Boolean> = _isCancelingPoolJob.asStateFlow()
+
+    fun printPrinterReport(reportKind: PrinterReportKind) {
+        val printer = activePrinter()
+        if (printer == null) {
+            _toastEvents.tryEmit("Connect a Wi-Fi printer first")
+            return
+        }
+        if (_activePrintingReport.value != null) return
+        viewModelScope.launch {
+            _activePrintingReport.value = reportKind
+            _toastEvents.tryEmit("Sending ${reportKind.title} to ${printer.nickname}...")
+            val res = repo.printPrinterReport(printer, reportKind)
+            _activePrintingReport.value = null
+            _toastEvents.tryEmit(res.message)
+        }
+    }
+
+    fun cancelSinglePoolJob(poolJob: com.myprinter.app.repository.PrinterPoolJob) {
+        val printer = activePrinter() ?: return
+        if (_isCancelingPoolJob.value) return
+        viewModelScope.launch {
+            _isCancelingPoolJob.value = true
+            val ok = repo.cancelPrinterPoolJob(printer, poolJob)
+            _isCancelingPoolJob.value = false
+            _toastEvents.tryEmit(
+                if (ok) "Canceled ${poolJob.title}"
+                else "Cancel request sent — refreshing printer pool"
+            )
+        }
+    }
+
+    fun cancelAllActivePrintJobs() {
+        val printer = activePrinter() ?: return
+        if (_isCancelingPoolJob.value) return
+        viewModelScope.launch {
+            _isCancelingPoolJob.value = true
+            val count = repo.cancelAllPrinterPoolJobs(printer)
+            _isCancelingPoolJob.value = false
+            _toastEvents.tryEmit(
+                if (count > 0) "Canceled $count active job${if (count == 1) "" else "s"} in printer pool"
+                else "No active print jobs remained in printer pool"
+            )
         }
     }
 

@@ -14,11 +14,13 @@ import com.myprinter.app.data.ScannedDocumentEntity
 import com.myprinter.app.data.ShortcutEntity
 import com.myprinter.app.network.DiscoveredPrinter
 import com.myprinter.app.network.EsclScannerClient
+import com.myprinter.app.network.HpDeviceDetails
 import com.myprinter.app.network.HpLedmClient
 import com.myprinter.app.network.IppClient
 import com.myprinter.app.network.PrintJobRequest
 import com.myprinter.app.network.PrintResult
 import com.myprinter.app.network.PrinterDiscoveryManager
+import com.myprinter.app.network.PrinterReportKind
 import com.myprinter.app.network.ScanOutcome
 import com.myprinter.app.network.ScanSettings
 import com.myprinter.app.network.ScannerCapabilities
@@ -42,15 +44,30 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
+data class PrinterPoolJob(
+    val uid: String,
+    val title: String,
+    val subtitle: String,
+    val stateLabel: String,
+    val isActive: Boolean,
+    val ippJobId: Int? = null,
+    val ippUser: String = "MyPrinter",
+    val hpJobUrl: String? = null,
+    val isInFlightTransfer: Boolean = false
+)
+
 data class LivePrinterState(
     val isChecking: Boolean = false,
     val isOnline: Boolean = false,
     val statusText: String = "Not connected",
+    val detailedStatusText: String = "Offline",
     val supplies: List<SupplyCartridge> = emptyList(),
     val supportsColor: Boolean = true,
     val supportsDuplex: Boolean = false,
     val supportedFormats: List<String> = emptyList(),
     val scannerCapabilities: ScannerCapabilities? = null,
+    val hpDetails: HpDeviceDetails? = null,
+    val activePoolJobs: List<PrinterPoolJob> = emptyList(),
     val ewsUrl: String? = null,
     val lastCheckedAt: Long = 0L
 )
@@ -70,6 +87,9 @@ class PrinterRepository(private val context: Context) {
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var inFlightJobTitle: String? = null
+
     private val _liveState = MutableStateFlow(LivePrinterState())
     val livePrinterState: StateFlow<LivePrinterState> = _liveState.asStateFlow()
 
@@ -83,7 +103,6 @@ class PrinterRepository(private val context: Context) {
             if (shortcutDao.countShortcuts() == 0) {
                 shortcutDao.insertShortcuts(AppDatabase.defaultShortcuts())
             }
-            // Watch discovered printers for automatic DHCP IP recovery on saved printers
             discoveryManager.discoveredPrinters.collect { discoveredList ->
                 autoRecoverChangedIps(discoveredList)
             }
@@ -195,9 +214,61 @@ class PrinterRepository(private val context: Context) {
         val scanDeferred = async {
             esclClient.discoverScannerEndpoint(printer.ipAddress, printer.esclPort, printer.esclPath)
         }
+        val ippJobsDeferred = async {
+            ippClient.queryPrinterJobs(printer.ipAddress, printer.ippPort, printer.ippPath, printer.useTls, activeOnly = true)
+        }
+        val hpJobsDeferred = async {
+            hpClient.fetchHpJobList(printer.ipAddress)
+        }
+
         val ippStatus = ippDeferred.await()
         val hpDetails = hpDeferred.await()
         val scanCaps = scanDeferred.await()
+        val ippActiveJobs = ippJobsDeferred.await().filter { it.isActive }
+        val hpActiveJobs = hpJobsDeferred.await().filter { it.isActive }
+
+        val mergedPool = buildList {
+            val localTitle = inFlightJobTitle
+            if (!localTitle.isNullOrBlank()) {
+                add(
+                    PrinterPoolJob(
+                        uid = "local_transfer",
+                        title = localTitle,
+                        subtitle = "Streaming from phone to ${printer.ipAddress}",
+                        stateLabel = "Sending",
+                        isActive = true,
+                        isInFlightTransfer = true
+                    )
+                )
+            }
+            ippActiveJobs.forEach { j ->
+                add(
+                    PrinterPoolJob(
+                        uid = "ipp_${j.jobId}",
+                        title = j.jobName,
+                        subtitle = "IPP Job #${j.jobId} (${j.userName})",
+                        stateLabel = j.stateLabel,
+                        isActive = true,
+                        ippJobId = j.jobId,
+                        ippUser = j.userName
+                    )
+                )
+            }
+            hpActiveJobs.forEach { hj ->
+                if (ippActiveJobs.none { it.jobId == hj.jobId }) {
+                    add(
+                        PrinterPoolJob(
+                            uid = "hp_${hj.jobUrl}",
+                            title = "${hj.category} Job #${hj.jobId}",
+                            subtitle = "Printer Spool (${hj.jobUrl.substringAfterLast('/')})",
+                            stateLabel = hj.state,
+                            isActive = true,
+                            hpJobUrl = hj.jobUrl
+                        )
+                    )
+                }
+            }
+        }
 
         val isOnline = ippStatus != null || hpDetails != null || scanCaps != null
         val mergedSupplies = when {
@@ -206,7 +277,6 @@ class PrinterRepository(private val context: Context) {
             else -> buildCachedSuppliesFallback(printer)
         }
 
-        // Persist updated ink levels + discovered eSCL scanner port/path + serial/product numbers
         val blackLvl = mergedSupplies.firstOrNull { !it.isTriColor && it.name.contains("black", true) }?.levelPercent
             ?: printer.cachedBlackInkLevel
         val colorLvl = mergedSupplies.firstOrNull { it.isTriColor || !it.name.contains("black", true) }?.levelPercent
@@ -221,10 +291,15 @@ class PrinterRepository(private val context: Context) {
         }
         val resolvedEsclPath = esclUri?.rawPath?.trim('/')?.ifBlank { null } ?: printer.esclPath
 
+        val resolvedDiscoveryName = hpDetails?.bonjourName?.takeIf { it.isNotBlank() }
+            ?: printer.discoveryName.takeIf { it.isNotBlank() }
+            ?: ippStatus?.printerName.orEmpty()
+
         val updatedEntity = printer.copy(
             modelName = hpDetails?.modelName?.takeIf { it.isNotBlank() }
                 ?: ippStatus?.makeAndModel?.takeIf { it.isNotBlank() }
                 ?: printer.modelName,
+            discoveryName = resolvedDiscoveryName.ifBlank { printer.discoveryName },
             serialNumber = hpDetails?.serialNumber?.takeIf { it.isNotBlank() }
                 ?: scanCaps?.serialNumber?.takeIf { it.isNotBlank() }
                 ?: printer.serialNumber,
@@ -244,25 +319,192 @@ class PrinterRepository(private val context: Context) {
 
         val statusMessage = when {
             !isOnline -> "Not connected: Tap for connectivity help"
+            mergedPool.isNotEmpty() && hpDetails?.statusAlert == null -> "Printing (${mergedPool.size} in pool)"
             hpDetails?.statusAlert != null -> hpDetails.statusAlert
             ippStatus != null -> ippStatus.stateMessage
             else -> "Ready on Wi-Fi"
+        }
+
+        val detailedStatus = when {
+            !isOnline -> "Offline"
+            mergedPool.isNotEmpty() && (hpDetails == null || hpDetails.detailedStatusText == "Ready") ->
+                "Printing (${mergedPool.size} active job${if (mergedPool.size == 1) "" else "s"})"
+            hpDetails != null -> hpDetails.detailedStatusText
+            ippStatus != null -> ippStatus.stateMessage
+            else -> "Ready"
         }
 
         val newState = LivePrinterState(
             isChecking = false,
             isOnline = isOnline,
             statusText = statusMessage,
+            detailedStatusText = detailedStatus,
             supplies = mergedSupplies,
             supportsColor = ippStatus?.supportsColor ?: true,
             supportsDuplex = ippStatus?.supportsDuplex ?: false,
             supportedFormats = ippStatus?.supportedFormats.orEmpty(),
             scannerCapabilities = scanCaps,
+            hpDetails = hpDetails ?: _liveState.value.hpDetails,
+            activePoolJobs = mergedPool,
             ewsUrl = ippStatus?.ewsUrl ?: "http://${printer.ipAddress}/",
             lastCheckedAt = System.currentTimeMillis()
         )
         _liveState.value = newState
         newState
+    }
+
+    suspend fun cancelPrinterPoolJob(
+        printer: SavedPrinterEntity,
+        poolJob: PrinterPoolJob
+    ): Boolean = withContext(Dispatchers.IO) {
+        var canceledAny = false
+        if (poolJob.isInFlightTransfer) {
+            ippClient.abortActiveTransfer()
+            canceledAny = true
+        }
+        if (poolJob.ippJobId != null) {
+            val ok = ippClient.cancelIppJob(
+                host = printer.ipAddress,
+                port = printer.ippPort,
+                ippPath = printer.ippPath,
+                useTls = printer.useTls,
+                jobId = poolJob.ippJobId,
+                requestingUser = poolJob.ippUser
+            )
+            canceledAny = canceledAny || ok
+        }
+        if (poolJob.hpJobUrl != null) {
+            val ok = hpClient.cancelHpHardwareJob(printer.ipAddress, poolJob.hpJobUrl)
+            canceledAny = canceledAny || ok
+        } else {
+            // Also cancel any active HP hardware print job if linked to an IPP or in-flight transfer
+            hpClient.fetchHpJobList(printer.ipAddress)
+                .filter { it.isActive }
+                .forEach { hj ->
+                    if (hpClient.cancelHpHardwareJob(printer.ipAddress, hj.jobUrl)) {
+                        canceledAny = true
+                    }
+                }
+        }
+        refreshPrinterStatus(printer)
+        canceledAny
+    }
+
+    suspend fun cancelAllPrinterPoolJobs(printer: SavedPrinterEntity): Int = withContext(Dispatchers.IO) {
+        var count = 0
+        if (inFlightJobTitle != null) {
+            ippClient.abortActiveTransfer()
+            count++
+        }
+        val ippJobs = ippClient.queryPrinterJobs(
+            printer.ipAddress,
+            printer.ippPort,
+            printer.ippPath,
+            printer.useTls,
+            activeOnly = true
+        ).filter { it.isActive }
+        for (ij in ippJobs) {
+            if (ippClient.cancelIppJob(printer.ipAddress, printer.ippPort, printer.ippPath, printer.useTls, ij.jobId, ij.userName)) {
+                count++
+            }
+        }
+        val hpJobs = hpClient.fetchHpJobList(printer.ipAddress).filter { it.isActive }
+        for (hj in hpJobs) {
+            if (hpClient.cancelHpHardwareJob(printer.ipAddress, hj.jobUrl)) {
+                count++
+            }
+        }
+        refreshPrinterStatus(printer)
+        count
+    }
+
+    /**
+     * Prints one of the 5 Reports from the "Reports" screen:
+     * 1. On HP printers supporting LEDM InternalPrintDyn, triggers the genuine firmware internal report page.
+     * 2. On other IPP printers, generates a clean report PDF with live telemetry and prints it over IPP.
+     */
+    suspend fun printPrinterReport(
+        printer: SavedPrinterEntity,
+        reportKind: PrinterReportKind
+    ): PrintResult = withContext(Dispatchers.IO) {
+        val dbJobId = jobDao.insertJob(
+            PrintScanJobEntity(
+                printerName = printer.nickname,
+                jobTitle = reportKind.title,
+                jobType = "REPORT",
+                status = "RUNNING",
+                statusDetail = "Requesting ${reportKind.title}...",
+                pageCount = 1
+            )
+        )
+
+        val triggeredNatively = hpClient.triggerInternalReport(printer.ipAddress, reportKind.hpJobType)
+        if (triggeredNatively) {
+            jobDao.updateJob(
+                PrintScanJobEntity(
+                    id = dbJobId,
+                    printerName = printer.nickname,
+                    jobTitle = reportKind.title,
+                    jobType = "REPORT",
+                    status = "COMPLETED",
+                    statusDetail = "Printing ${reportKind.title} on printer",
+                    pageCount = 1
+                )
+            )
+            return@withContext PrintResult(true, "Printing ${reportKind.title} on ${printer.nickname}")
+        }
+
+        // Fallback for non-HP printers: generate and send report over IPP
+        val pdfFile = if (reportKind == PrinterReportKind.PQ_DIAGNOSTICS) {
+            DocumentProcessor.createDiagnosticTestPagePdf(context, printer.modelName, printer.ipAddress)
+        } else {
+            val hp = _liveState.value.hpDetails
+            val net = hp?.network
+            val summaryText = buildString {
+                appendLine("${reportKind.title} — ${printer.modelName}")
+                appendLine("==================================================")
+                appendLine("Name: ${hp?.bonjourName?.ifBlank { printer.discoveryName } ?: printer.discoveryName}")
+                appendLine("Model Name: ${printer.modelName}")
+                appendLine("Status: ${_liveState.value.detailedStatusText}")
+                appendLine("IP Address: ${printer.ipAddress}")
+                appendLine("Host Name: ${hp?.hostName.orEmpty().ifBlank { "—" }}")
+                appendLine("Product Number: ${printer.productNumber.ifBlank { "—" }}")
+                appendLine("Serial Number: ${printer.serialNumber.ifBlank { "—" }}")
+                appendLine("Firmware Version: ${hp?.firmwareVersion.orEmpty().ifBlank { "—" }}")
+                appendLine("Wireless Status: ${if (net?.wirelessConnected != false) "Connected" else "Disconnected"}")
+                appendLine("Network Name (SSID): ${net?.ssid.orEmpty().ifBlank { "—" }}")
+                appendLine("MAC Address: ${net?.macAddress.orEmpty().ifBlank { "—" }}")
+            }
+            DocumentProcessor.renderTextOrHtmlToPdf(context, summaryText, isHtml = false, title = reportKind.title)
+        }
+
+        val res = printPdfFile(
+            printer = printer,
+            pdfFile = pdfFile,
+            pageIndices = null,
+            jobRequest = PrintJobRequest(
+                jobName = reportKind.title,
+                copies = 1,
+                color = true,
+                duplex = false,
+                mediaSize = printer.defaultPaperSize,
+                quality = 4,
+                dpi = 150
+            ),
+            jobTypeLabel = "REPORT"
+        )
+        jobDao.updateJob(
+            PrintScanJobEntity(
+                id = dbJobId,
+                printerName = printer.nickname,
+                jobTitle = reportKind.title,
+                jobType = "REPORT",
+                status = if (res.success) "COMPLETED" else "FAILED",
+                statusDetail = res.message,
+                pageCount = 1
+            )
+        )
+        res
     }
 
     private fun buildCachedSuppliesFallback(printer: SavedPrinterEntity): List<SupplyCartridge> {
@@ -368,24 +610,34 @@ class PrinterRepository(private val context: Context) {
                 ?.supportedFormats.orEmpty()
         }
 
-        // Only send raw PDF bytes directly when ALL pages are printed without custom range filtering
         val totalInDoc = DocumentProcessor.getPdfPageCount(pdfFile)
         val isFullUnmodifiedDoc = (pageIndices == null || pageIndices.size == totalInDoc) && !jobRequest.landscape
         val rawPdf = if (isFullUnmodifiedDoc) pdfFile.readBytes() else null
 
-        val res = ippClient.sendPdfOrRasterJob(
-            host = printer.ipAddress,
-            port = printer.ippPort,
-            ippPath = printer.ippPath,
-            useTls = printer.useTls,
-            supportedFormats = liveFormats,
-            rawPdfBytes = rawPdf,
-            pageBitmapsProvider = {
-                DocumentProcessor.renderPdfPagesSequence(pdfFile, pageIndices, dpi = jobRequest.dpi)
-            },
-            singleJpegBytes = null,
-            jobRequest = jobRequest
-        )
+        inFlightJobTitle = jobRequest.jobName
+        val res = try {
+            ippClient.sendPdfOrRasterJob(
+                host = printer.ipAddress,
+                port = printer.ippPort,
+                ippPath = printer.ippPath,
+                useTls = printer.useTls,
+                supportedFormats = liveFormats,
+                rawPdfBytes = rawPdf,
+                pageBitmapsProvider = {
+                    DocumentProcessor.renderPdfPagesSequence(pdfFile, pageIndices, dpi = jobRequest.dpi)
+                },
+                singleJpegBytes = null,
+                jobRequest = jobRequest
+            )
+        } finally {
+            inFlightJobTitle = null
+        }
+
+        val finalStatus = when {
+            res.success -> "COMPLETED"
+            res.message.contains("canceled", ignoreCase = true) -> "CANCELED"
+            else -> "FAILED"
+        }
 
         jobDao.updateJob(
             PrintScanJobEntity(
@@ -393,7 +645,7 @@ class PrinterRepository(private val context: Context) {
                 printerName = printer.nickname,
                 jobTitle = jobRequest.jobName,
                 jobType = jobTypeLabel,
-                status = if (res.success) "COMPLETED" else "FAILED",
+                status = finalStatus,
                 statusDetail = res.message,
                 pageCount = totalPages
             )
@@ -429,21 +681,32 @@ class PrinterRepository(private val context: Context) {
                 ?.supportedFormats.orEmpty()
         }
 
-        val res = ippClient.sendPdfOrRasterJob(
-            host = printer.ipAddress,
-            port = printer.ippPort,
-            ippPath = printer.ippPath,
-            useTls = printer.useTls,
-            supportedFormats = liveFormats,
-            rawPdfBytes = null,
-            pageBitmapsProvider = {
-                1 to sequenceOf(composedBitmap)
-            },
-            singleJpegBytes = if (jobRequest.color) jpegBytes else null,
-            jobRequest = jobRequest
-        )
+        inFlightJobTitle = jobRequest.jobName
+        val res = try {
+            ippClient.sendPdfOrRasterJob(
+                host = printer.ipAddress,
+                port = printer.ippPort,
+                ippPath = printer.ippPath,
+                useTls = printer.useTls,
+                supportedFormats = liveFormats,
+                rawPdfBytes = null,
+                pageBitmapsProvider = {
+                    1 to sequenceOf(composedBitmap)
+                },
+                singleJpegBytes = if (jobRequest.color) jpegBytes else null,
+                jobRequest = jobRequest
+            )
+        } finally {
+            inFlightJobTitle = null
+        }
 
         if (composedBitmap !== bitmap) composedBitmap.recycle()
+
+        val finalStatus = when {
+            res.success -> "COMPLETED"
+            res.message.contains("canceled", ignoreCase = true) -> "CANCELED"
+            else -> "FAILED"
+        }
 
         jobDao.updateJob(
             PrintScanJobEntity(
@@ -451,7 +714,7 @@ class PrinterRepository(private val context: Context) {
                 printerName = printer.nickname,
                 jobTitle = jobRequest.jobName,
                 jobType = "PRINT",
-                status = if (res.success) "COMPLETED" else "FAILED",
+                status = finalStatus,
                 statusDetail = res.message,
                 pageCount = 1
             )

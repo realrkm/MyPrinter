@@ -48,6 +48,10 @@ import com.myprinter.app.ui.screens.PrintDashboardScreen
 import com.myprinter.app.ui.screens.PrintPreviewScreen
 import com.myprinter.app.ui.screens.PrinterDiscoveryScreen
 import com.myprinter.app.ui.screens.PrinterEwsScreen
+import com.myprinter.app.ui.screens.PrinterGeneralInfoScreen
+import com.myprinter.app.ui.screens.PrinterInformationMenuScreen
+import com.myprinter.app.ui.screens.PrinterNetworkInfoScreen
+import com.myprinter.app.ui.screens.PrinterReportsScreen
 import com.myprinter.app.ui.screens.PrinterSettingsScreen
 import com.myprinter.app.ui.screens.ScanStudioScreen
 import com.myprinter.app.ui.screens.ScannedDocumentsTabScreen
@@ -221,8 +225,49 @@ private fun MyPrinterRootApp(
                         onPrintDashboardClick = { navController.navigate("jobs") },
                         onPrintDiagnosticTestPage = { viewModel.printDiagnosticTestPage() },
                         onOpenPrinterSettings = { navController.navigate("printer_settings") },
+                        onOpenPrinterInformation = { navController.navigate("printer_info") },
                         onOpenEwsWebConsole = { navController.navigate("printer_ews") },
                         bottomPadding = innerPadding
+                    )
+                }
+
+                composable("printer_info") {
+                    PrinterInformationMenuScreen(
+                        isRefreshing = liveState.isChecking,
+                        onRefreshLatest = { viewModel.refreshActivePrinter() },
+                        onOpenGeneral = { navController.navigate("printer_info_general") },
+                        onOpenNetwork = { navController.navigate("printer_info_network") },
+                        onOpenReports = { navController.navigate("printer_info_reports") },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable("printer_info_general") {
+                    if (activePrinter != null) {
+                        PrinterGeneralInfoScreen(
+                            printer = activePrinter,
+                            liveState = liveState,
+                            onBackToPrinterInfo = { navController.popBackStack() }
+                        )
+                    }
+                }
+
+                composable("printer_info_network") {
+                    if (activePrinter != null) {
+                        PrinterNetworkInfoScreen(
+                            printer = activePrinter,
+                            liveState = liveState,
+                            onBackToPrinterInfo = { navController.popBackStack() }
+                        )
+                    }
+                }
+
+                composable("printer_info_reports") {
+                    val activeRep by viewModel.activePrintingReport.collectAsStateWithLifecycle()
+                    PrinterReportsScreen(
+                        activePrintingReport = activeRep,
+                        onPrintReport = { kind -> viewModel.printPrinterReport(kind) },
+                        onBackToPrinterInfo = { navController.popBackStack() }
                     )
                 }
 
@@ -359,8 +404,15 @@ private fun MyPrinterRootApp(
                 }
 
                 composable("jobs") {
+                    val isCanceling by viewModel.isCancelingPoolJob.collectAsStateWithLifecycle()
                     PrintDashboardScreen(
+                        activePrinter = activePrinter,
+                        liveState = liveState,
+                        isCancelingJob = isCanceling,
                         jobs = jobs,
+                        onRefreshStatusAndPool = { viewModel.refreshActivePrinter() },
+                        onCancelPoolJob = { viewModel.cancelSinglePoolJob(it) },
+                        onCancelAllPoolJobs = { viewModel.cancelAllActivePrintJobs() },
                         onClearCompleted = { viewModel.clearCompletedJobs() },
                         onBack = { navController.popBackStack() }
                     )

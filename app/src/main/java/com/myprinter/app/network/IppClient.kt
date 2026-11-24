@@ -55,12 +55,25 @@ data class PrintResult(
     val ippJobId: Int? = null
 )
 
+data class IppSpoolJob(
+    val jobId: Int,
+    val jobName: String,
+    val userName: String,
+    val stateCode: Int,
+    val stateLabel: String,
+    val isActive: Boolean
+)
+
 /**
- * Native RFC 8010 / 8011 IPP 2.0 client over HTTP/HTTPS with PWG-Raster, PDF, JPEG, and Raw 9100 support.
+ * Native RFC 8010 / 8011 IPP 2.0 client over HTTP/HTTPS with PWG-Raster, PDF, JPEG, Raw 9100,
+ * live queue inspection (Get-Jobs), and hardware job cancellation (Cancel-Job).
  */
 class IppClient(private val context: Context) {
 
     private val requestCounter = AtomicInteger(100)
+
+    @Volatile
+    private var activeHttpCall: okhttp3.Call? = null
 
     companion object {
         private const val IPP_MAJOR = 2
@@ -68,6 +81,8 @@ class IppClient(private val context: Context) {
 
         private const val OP_PRINT_JOB = 0x0002
         private const val OP_VALIDATE_JOB = 0x0004
+        private const val OP_CANCEL_JOB = 0x0008
+        private const val OP_GET_JOBS = 0x000A
         private const val OP_GET_PRINTER_ATTRIBUTES = 0x000B
 
         private const val TAG_OPERATION_ATTRIBUTES = 0x01
@@ -242,8 +257,10 @@ class IppClient(private val context: Context) {
             .post(body)
             .build()
 
+        val call = client.newCall(request)
+        activeHttpCall = call
         return try {
-            client.newCall(request).execute().use { resp ->
+            call.execute().use { resp ->
                 val respBytes = resp.body?.bytes()
                 if (!resp.isSuccessful || respBytes == null || respBytes.size < 8) {
                     return PrintResult(false, "HTTP ${resp.code} from printer at $host:$port")
@@ -262,7 +279,209 @@ class IppClient(private val context: Context) {
                 }
             }
         } catch (e: Exception) {
-            PrintResult(false, "Network error talking to printer: ${e.localizedMessage ?: "timeout"}")
+            val msg = if (call.isCanceled()) "Print transfer canceled"
+            else "Network error talking to printer: ${e.localizedMessage ?: "timeout"}"
+            PrintResult(false, msg)
+        } finally {
+            if (activeHttpCall === call) {
+                activeHttpCall = null
+            }
+        }
+    }
+
+    fun abortActiveTransfer() {
+        runCatching { activeHttpCall?.cancel() }
+    }
+
+    /**
+     * Queries the printer's IPP spool queue via RFC 8011 Get-Jobs (0x000A).
+     */
+    fun queryPrinterJobs(
+        host: String,
+        port: Int = 631,
+        ippPath: String = "/ipp/print",
+        useTls: Boolean = false,
+        activeOnly: Boolean = true
+    ): List<IppSpoolJob> {
+        val scheme = if (useTls) "https" else "http"
+        val ippScheme = if (useTls) "ipps" else "ipp"
+        val cleanPath = if (ippPath.startsWith("/")) ippPath else "/$ippPath"
+        val printerUri = "$ippScheme://$host:$port$cleanPath"
+        val httpUrl = "$scheme://$host:$port$cleanPath"
+
+        val baos = ByteArrayOutputStream()
+        val out = DataOutputStream(baos)
+        out.writeByte(IPP_MAJOR)
+        out.writeByte(IPP_MINOR)
+        out.writeShort(OP_GET_JOBS)
+        out.writeInt(requestCounter.incrementAndGet())
+        out.writeByte(TAG_OPERATION_ATTRIBUTES)
+        writeStringAttr(out, TAG_CHARSET, "attributes-charset", "utf-8")
+        writeStringAttr(out, TAG_NATURAL_LANGUAGE, "attributes-natural-language", "en")
+        writeStringAttr(out, TAG_URI, "printer-uri", printerUri)
+        writeStringAttr(out, TAG_NAME_WITHOUT_LANGUAGE, "requesting-user-name", "MyPrinter")
+        writeStringAttr(out, TAG_KEYWORD, "which-jobs", if (activeOnly) "not-completed" else "completed")
+        listOf("job-id", "job-name", "job-originating-user-name", "job-state", "job-state-reasons").forEachIndexed { idx, attr ->
+            writeStringAttr(out, TAG_KEYWORD, if (idx == 0) "requested-attributes" else "", attr)
+        }
+        out.writeByte(TAG_END_OF_ATTRIBUTES)
+        out.flush()
+        val payload = baos.toByteArray()
+
+        val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 2_500L, readTimeoutMs = 4_500L)
+        val request = Request.Builder()
+            .url(httpUrl)
+            .header("Content-Type", "application/ipp")
+            .post(object : RequestBody() {
+                override fun contentType() = "application/ipp".toMediaType()
+                override fun contentLength() = payload.size.toLong()
+                override fun writeTo(sink: BufferedSink) {
+                    sink.write(payload)
+                }
+            })
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val bytes = resp.body?.bytes() ?: return emptyList()
+                parseJobAttributeGroups(bytes)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Cancels a queued or active IPP print job via RFC 8011 Cancel-Job (0x0008).
+     */
+    fun cancelIppJob(
+        host: String,
+        port: Int = 631,
+        ippPath: String = "/ipp/print",
+        useTls: Boolean = false,
+        jobId: Int,
+        requestingUser: String = "MyPrinter"
+    ): Boolean {
+        val scheme = if (useTls) "https" else "http"
+        val ippScheme = if (useTls) "ipps" else "ipp"
+        val cleanPath = if (ippPath.startsWith("/")) ippPath else "/$ippPath"
+        val printerUri = "$ippScheme://$host:$port$cleanPath"
+        val httpUrl = "$scheme://$host:$port$cleanPath"
+
+        val baos = ByteArrayOutputStream()
+        val out = DataOutputStream(baos)
+        out.writeByte(IPP_MAJOR)
+        out.writeByte(IPP_MINOR)
+        out.writeShort(OP_CANCEL_JOB)
+        out.writeInt(requestCounter.incrementAndGet())
+        out.writeByte(TAG_OPERATION_ATTRIBUTES)
+        writeStringAttr(out, TAG_CHARSET, "attributes-charset", "utf-8")
+        writeStringAttr(out, TAG_NATURAL_LANGUAGE, "attributes-natural-language", "en")
+        writeStringAttr(out, TAG_URI, "printer-uri", printerUri)
+        writeIntAttr(out, TAG_INTEGER, "job-id", jobId)
+        writeStringAttr(out, TAG_NAME_WITHOUT_LANGUAGE, "requesting-user-name", requestingUser.ifBlank { "MyPrinter" })
+        out.writeByte(TAG_END_OF_ATTRIBUTES)
+        out.flush()
+        val payload = baos.toByteArray()
+
+        val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 3_000L, readTimeoutMs = 6_000L)
+        val request = Request.Builder()
+            .url(httpUrl)
+            .header("Content-Type", "application/ipp")
+            .post(object : RequestBody() {
+                override fun contentType() = "application/ipp".toMediaType()
+                override fun contentLength() = payload.size.toLong()
+                override fun writeTo(sink: BufferedSink) {
+                    sink.write(payload)
+                }
+            })
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { resp ->
+                val respBytes = resp.body?.bytes()
+                if (!resp.isSuccessful || respBytes == null || respBytes.size < 4) return false
+                val statusCode = ((respBytes[2].toInt() and 0xFF) shl 8) or (respBytes[3].toInt() and 0xFF)
+                statusCode in 0x0000..0x00FF
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun parseJobAttributeGroups(bytes: ByteArray): List<IppSpoolJob> {
+        val groups = mutableListOf<MutableMap<String, MutableList<String>>>()
+        if (bytes.size <= 8) return emptyList()
+        val input = DataInputStream(ByteArrayInputStream(bytes, 8, bytes.size - 8))
+        var currentGroup: MutableMap<String, MutableList<String>>? = null
+        var currentAttrName = ""
+
+        try {
+            while (input.available() > 0) {
+                val tag = input.readUnsignedByte()
+                if (tag == TAG_END_OF_ATTRIBUTES) break
+                if (tag in 0x00..0x0F) {
+                    currentAttrName = ""
+                    currentGroup = if (tag == TAG_JOB_ATTRIBUTES) {
+                        LinkedHashMap<String, MutableList<String>>().also { groups.add(it) }
+                    } else null
+                    continue
+                }
+                if (input.available() < 2) break
+                val nameLen = input.readUnsignedShort()
+                if (nameLen > 0) {
+                    val nameBuf = ByteArray(nameLen)
+                    input.readFully(nameBuf)
+                    currentAttrName = String(nameBuf, StandardCharsets.UTF_8)
+                }
+                if (input.available() < 2) break
+                val valLen = input.readUnsignedShort()
+                val valBuf = ByteArray(valLen)
+                if (valLen > 0) input.readFully(valBuf)
+
+                val strVal = when (tag) {
+                    TAG_INTEGER, TAG_ENUM -> if (valLen == 4) {
+                        val v = ((valBuf[0].toInt() and 0xFF) shl 24) or
+                            ((valBuf[1].toInt() and 0xFF) shl 16) or
+                            ((valBuf[2].toInt() and 0xFF) shl 8) or
+                            (valBuf[3].toInt() and 0xFF)
+                        v.toString()
+                    } else ""
+                    TAG_BOOLEAN -> if (valLen >= 1 && valBuf[0].toInt() != 0) "true" else "false"
+                    else -> String(valBuf, StandardCharsets.UTF_8).trim { it <= ' ' || it == '\u0000' }
+                }
+
+                if (currentGroup != null && currentAttrName.isNotEmpty() && strVal.isNotEmpty()) {
+                    currentGroup.getOrPut(currentAttrName) { mutableListOf() }.add(strVal)
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        return groups.mapNotNull { g ->
+            val id = g["job-id"]?.firstOrNull()?.toIntOrNull() ?: return@mapNotNull null
+            val name = g["job-name"]?.firstOrNull().orEmpty().ifBlank { "Print Job #$id" }
+            val user = g["job-originating-user-name"]?.firstOrNull().orEmpty().ifBlank { "MyPrinter" }
+            val stateCode = g["job-state"]?.firstOrNull()?.toIntOrNull() ?: 5
+            val stateLabel = when (stateCode) {
+                3 -> "Pending"
+                4 -> "Held"
+                5 -> "Printing"
+                6 -> "Stopped"
+                7 -> "Canceled"
+                8 -> "Aborted"
+                9 -> "Completed"
+                else -> "Active"
+            }
+            IppSpoolJob(
+                jobId = id,
+                jobName = name,
+                userName = user,
+                stateCode = stateCode,
+                stateLabel = stateLabel,
+                isActive = stateCode in 3..6
+            )
         }
     }
 
