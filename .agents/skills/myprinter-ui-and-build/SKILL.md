@@ -1,0 +1,61 @@
+---
+name: myprinter-ui-and-build
+description: >-
+  Guide and runbook for updating MyPrinter's HP-matched Jetpack Compose UI,
+  bundled sans-serif typography, screen navigation, Room database migrations,
+  Gradle JDK 17 builds, and USB Android device deployment/verification.
+  Use whenever editing UI screens, adding features, changing Room schemas,
+  or compiling and testing the APK.
+---
+
+# MyPrinter UI Design, Room DB & Build/Deploy Skill
+
+## Overview
+
+MyPrinter uses Jetpack Compose (Material 3) styled after the modern HP App UI, backed by Room (`SQLite`), CameraX, and bundled offline ML Kit Text Recognition.
+
+## 1. UI & Typography Rules
+
+- **Bundled Static Sans-Serif Font (`HpSansFontFamily`)**:
+  - Defined in `app/src/main/java/com/myprinter/app/ui/theme/Theme.kt` using `res/font/hp_sans_{regular,medium,semibold,bold}.ttf`.
+  - **Never** replace `HpSansFontFamily` with `FontFamily.SansSerif` or `FontFamily.Default`: OEM Android skins (such as OPPO ColorOS) remap system `sans-serif` when a user enables a custom serif theme font.
+- **Color & Surface Tokens**:
+  - App background canvas: `HpSoftBlueBg` (`#EAEAF2`)
+  - Primary accent: `HpElectricBlue` (`#3B5BFD`), subtitle accent: `HpSubtitleBlue` (`#3454D1`)
+  - Top circular/pill navigation buttons: `HpTopCircleBg` (`#D8DAE5`)
+  - Cards: `RoundedCornerShape(20.dp..26.dp)` with crisp `#FFFFFF` surface and `0.dp–1.dp` elevation
+  - Custom vector illustrations (`HpHeroPrinterIllustration`, `HpWifiSetupIllustration`, `HpCircleIconButton`, `HpDockCircleButton`) live in `ui/components/HpComponents.kt`.
+- **System Bars & Screen Insets**:
+  - Keep `WindowCompat.setDecorFitsSystemWindows(window, true)` in `MyPrinterTheme` and **do not** call `enableEdgeToEdge()` without full top/bottom inset padding—otherwise headers overlap the status bar clock/battery and content bleeds under 3-button Android navigation bars.
+  - Top-level screens rendered inside `MainActivity`'s root `Scaffold` (`HomeDashboardScreen`, `ScannedDocumentsTabScreen`) must include `bottomPadding.calculateTopPadding()` and `bottomPadding.calculateBottomPadding() + 92.dp` (clearing the floating dual-tab pill).
+
+## 2. Screen Navigation Map (`MainActivity.kt`)
+
+- `"home"` <-> `"documents"` (switched via the bottom frosted floating dual-tab pill)
+- `"discovery"` (`Connect to Wi-Fi` vertical numbered stepper, `<- Exit setup` pill)
+- `"scan_studio"` (`Scan preview` with `+ Add`, `Rotate`, `DPI` pills, `...` menu, and bottom `Print` / `Share/Save` / `Shortcuts` dock) -> `"camera_capture"`
+- `"print_preview"` (`Print preview` framed sheet + bottom rounded drawer)
+- `"shortcuts"` (`1-Tap Shortcuts`), `"jobs"` (`Print dashboard` with 4s live status & print pool cancel controls)
+- `"printer_settings"` (`Saved preferences`), `"printer_ews"` (LAN-restricted `WebView` EWS console)
+- `"printer_info"` (`<- Back`) -> `"printer_info_general"`, `"printer_info_network"`, `"printer_info_reports"` (each with `<- Printer Information` back pill)
+
+## 3. Room Database Evolution (`AppDatabase.kt`)
+
+- Current schema version: `version = 2` (`myprinter_local.db`).
+- Whenever adding columns or changing defaults on `SavedPrinterEntity`, `ScannedDocumentEntity`, `PrintScanJobEntity`, or `ShortcutEntity`:
+  1. Increment `version` in `@Database(...)`.
+  2. Add an explicit `Migration(old, new)` to `.addMigrations(...)` so existing saved printers, nicknames, and scanned PDFs on the user's phone are preserved across installs.
+
+## 4. Kotlin 2.0 & Gradle Build Pitfalls
+
+- **JDK 17 Requirement**: The host machine may have JDK 27 on `PATH`, which is incompatible with Gradle 8.13 / AGP 8.9.1. Always set `JAVA_HOME = "C:\Program Files\Java\jdk-17"` (also configured in `gradle.properties`).
+- **Nested KDoc Comments**: Kotlin nests `/* ... */` block comments. Never write literal `(/eSCL/*)` or `/*` inside a `/** ... */` KDoc block.
+- **Inline Lambdas**: On Kotlin `2.0.21`, do not put non-local `break` or `continue` inside `.use { ... }` lambdas; use a `while (keepPolling)` boolean flag instead.
+
+## 5. Build, Test & Device Deployment
+
+Run [build_and_deploy.ps1](./scripts/build_and_deploy.ps1) to execute unit tests, assemble `app-debug.apk`, install onto a connected USB Android device, relaunch `MainActivity`, and verify zero runtime crashes in `logcat`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .agents/skills/myprinter-ui-and-build/scripts/build_and_deploy.ps1
+```
