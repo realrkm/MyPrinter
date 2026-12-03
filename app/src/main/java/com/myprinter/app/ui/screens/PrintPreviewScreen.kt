@@ -123,7 +123,7 @@ fun PrintPreviewScreen(
         renderedPreview = when {
             state.isPhotoMode && state.photoBitmap != null -> state.photoBitmap
             state.pdfFile != null -> withContext(Dispatchers.IO) {
-                DocumentProcessor.renderPdfPreviewBitmap(state.pdfFile, previewPageIdx)
+                DocumentProcessor.renderPdfPreviewBitmap(state.pdfFile, previewPageIdx, maxWidthPx = 1440)
             }
             else -> null
         }

@@ -104,7 +104,8 @@ object ProgressiveScanDecoder {
         length: Int,
         previousFraction: Float,
         applyBwFilter: Boolean,
-        targetPreviewWidthPx: Int = 720
+        targetPreviewWidthPx: Int = 1080,
+        statusPrefix: String = "Scanning flatbed"
     ): LiveScanFrame? {
         val header = inspectJpegHeader(prefixBytes, length) ?: return null
         if (length < header.sosDataOffset + 640) {
@@ -113,7 +114,7 @@ object ProgressiveScanDecoder {
                 progressFraction = max(0.02f, previousFraction),
                 pageAspectRatio = (header.width.toFloat() / header.height.toFloat()).coerceIn(0.4f, 1.8f),
                 bytesReceived = length.toLong(),
-                statusMessage = "Starting flatbed scan..."
+                statusMessage = "Starting scan..."
             )
         }
 
@@ -125,12 +126,16 @@ object ProgressiveScanDecoder {
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = true
         }
 
-        // Try direct decode first (AOSP SkJpegCodec supports kIncompleteInput), fallback to EOI-terminated buffer
-        val terminated = buildTerminatedPartialJpeg(prefixBytes, length)
-        val fullDecoded = BitmapFactory.decodeByteArray(terminated, 0, terminated.size, opts)
-            ?: BitmapFactory.decodeByteArray(prefixBytes, 0, length, opts)
+        // Decode directly from [0, length) with zero array copying first (AOSP SkJpegCodec supports kIncompleteInput),
+        // falling back to an EOI-terminated copy only if the platform codec requires a trailing 0xFFD9 marker.
+        val fullDecoded = BitmapFactory.decodeByteArray(prefixBytes, 0, length, opts)
+            ?: run {
+                val terminated = buildTerminatedPartialJpeg(prefixBytes, length)
+                BitmapFactory.decodeByteArray(terminated, 0, terminated.size, opts)
+            }
             ?: return null
 
         val w = fullDecoded.width
@@ -175,32 +180,32 @@ object ProgressiveScanDecoder {
             progressFraction = clampedFraction,
             pageAspectRatio = (header.width.toFloat() / header.height.toFloat()).coerceIn(0.4f, 1.8f),
             bytesReceived = length.toLong(),
-            statusMessage = "Scanning flatbed • $pct%"
+            statusMessage = "$statusPrefix • $pct%"
         )
     }
 
     /**
      * Detects where decoded JPEG MCU scanlines end by comparing upward against the undecoded
-     * bottom row (h - 1), handling both Skia uniform fill (black/gray) and repeated-row decoders.
+     * bottom row (h - 1) using bulk row pixel reads (`getPixels`) instead of per-pixel JNI calls.
      */
     private fun findLastDecodedRow(bmp: Bitmap): Int {
         val w = bmp.width
         val h = bmp.height
-        val sampleCount = minOf(48, w)
+        val sampleCount = minOf(64, w)
         val stepX = (w / sampleCount).coerceAtLeast(1)
 
-        val bottomSamples = IntArray(sampleCount)
-        for (i in 0 until sampleCount) {
-            bottomSamples[i] = bmp.getPixel((i * stepX).coerceAtMost(w - 1), h - 1)
-        }
+        val bottomRow = IntArray(w)
+        bmp.getPixels(bottomRow, 0, w, 0, h - 1, w, 1)
 
+        val rowBuf = IntArray(w)
         var y = h - 2
         while (y >= 0) {
+            bmp.getPixels(rowBuf, 0, w, 0, y, w, 1)
             var differsFromBottomFill = false
             var i = 0
             while (i < sampleCount) {
-                val px = bmp.getPixel((i * stepX).coerceAtMost(w - 1), y)
-                if (px != bottomSamples[i]) {
+                val x = (i * stepX).coerceAtMost(w - 1)
+                if (rowBuf[x] != bottomRow[x]) {
                     differsFromBottomFill = true
                     break
                 }

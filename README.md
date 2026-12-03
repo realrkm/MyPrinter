@@ -20,10 +20,11 @@
   - Supports **per-job `Cancel`** and **`Cancel all`**, aborting active HTTP upload streams and sending **IPP `Cancel-Job` (`0x0008`)** + **HP `PUT /Jobs/JobList/{id}` (`Canceled`)** directly to the printer hardware.
 
 ### 3. High-Speed `Scan preview` Studio (`eSCL` & CameraX -> PDF)
-- **Fast Driverless LAN Scanning (`eSCL` / AirScan)**:
-  - Races `:80`, `:8080`, and `:443` `/eSCL/ScannerCapabilities` in parallel with zero-latency in-memory capability caching.
-  - Defaults to **`600 DPI`** and **`A4`** with selectable `150`, `200`, `300`, and `600 DPI` modes across **Flatbed Glass** and **ADF Feeder** in Color, Grayscale, or Black & White.
-  - **Live Progressive Flatbed Preview**: Concurrently inspects and decodes incoming Baseline Sequential JPEG chunks (`ProgressiveScanDecoder.kt`) every ~110 ms while streaming `/NextDocument` straight to disk—continuously revealing the scanned portion of the document top-to-bottom behind a moving scanner beam with mid-scan **Cancel** support.
+- **Fast Driverless LAN Scanning (`eSCL` / AirScan) with 8K+ (`34.8 MP`) `600 DPI` Clarity**:
+  - Races `:80`, `:8080`, and `:443` `/eSCL/ScannerCapabilities` via a first-winner coroutine channel with zero-latency capability caching, negotiating hardware `TextAndGraphic` / `Photo` intent and minimum `<scan:CompressionFactor>` (with automatic baseline XML fallback).
+  - Defaults to **`600 DPI` (`4962 × 7014 px` • `34.8 MP` on A4)** with selectable `150`, `200`, `300`, and `600 DPI` modes across **Flatbed Glass** and continuous multi-page **ADF Feeder** passes in Color, Grayscale, or Black & White.
+  - **1:1 Lossless `/DCTDecode` PDF Embedding (`HighResPdfWriter.kt`)**: Streams full-resolution `600 DPI` JPEGs directly into PDF 1.4 `XObject`s without `Canvas` downsampling or re-compression, supporting lossless `90°`/`180°`/`270°` matrix rotation and `3 Tr` invisible selectable OCR text.
+  - **Live Progressive Flatbed Preview**: Concurrently decodes incoming Baseline Sequential JPEG scanlines (`ProgressiveScanDecoder.kt`) from zero-copy buffer snapshots every ~110 ms while streaming `32 KB` chunks straight to `64 KB`-buffered disk—continuously revealing the scanned document top-to-bottom at 1080p with mid-scan **Cancel** support.
 - **HP-Style `Scan preview` Workflow**:
   - Outlined `+ Add` (Printer Scan / CameraX Capture / Gallery Import), `Rotate`, and `DPI • Color` pills, `•••` page options circle (Crisp Color, Grayscale, High-Contrast B&W filters, margin crop, page reorder/delete), and bottom `Print` / `Share/Save` / `Shortcuts` action dock.
   - **2-Sided ID Card on 1 Page** layout composer and optional **100% Offline On-Device OCR** (Google ML Kit Text Recognition) embedding a selectable PDF text layer.

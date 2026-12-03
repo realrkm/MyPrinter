@@ -563,7 +563,13 @@ class PrinterRepository(private val context: Context) {
             )
 
         val (_, destFile) = DocumentProcessor.allocateTempScanFile(context)
-        esclClient.scanSinglePageToFile(caps, settings, destFile, onProgress)
+        esclClient.scanSinglePageToFile(
+            capabilities = caps,
+            settings = settings,
+            destFile = destFile,
+            allocateExtraPageFile = { DocumentProcessor.allocateTempScanFile(context).second },
+            onProgress = onProgress
+        )
     }
 
     fun cancelActiveScan() {

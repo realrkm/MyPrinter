@@ -284,13 +284,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         ScanFilter.ORIGINAL
                     }
-                    val savedPage = EditableScanPage(
-                        id = outcome.imageFile.nameWithoutExtension,
-                        rawFilePath = outcome.imageFile.absolutePath,
-                        filter = defaultFilter
-                    )
+                    val addedPages = outcome.allFiles.map { file ->
+                        EditableScanPage(
+                            id = file.nameWithoutExtension,
+                            rawFilePath = file.absolutePath,
+                            filter = defaultFilter
+                        )
+                    }
                     _scanStudio.update { cur ->
-                        val updatedPages = cur.pages + savedPage
+                        val updatedPages = cur.pages + addedPages
                         cur.copy(
                             isScanningPage = false,
                             liveScanFrame = null,
@@ -298,7 +300,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             selectedPageIndex = updatedPages.lastIndex
                         )
                     }
-                    _toastEvents.tryEmit("Scanned page ${_scanStudio.value.pages.size}")
+                    val totalCount = _scanStudio.value.pages.size
+                    val msg = if (addedPages.size > 1) {
+                        "Scanned ${addedPages.size} pages ($totalCount total)"
+                    } else {
+                        "Scanned page $totalCount"
+                    }
+                    _toastEvents.tryEmit(msg)
                 }
                 is ScanOutcome.Error -> {
                     _scanStudio.update { it.copy(isScanningPage = false, liveScanFrame = null) }

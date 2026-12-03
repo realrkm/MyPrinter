@@ -5,10 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
@@ -16,6 +15,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -33,6 +33,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -64,6 +65,31 @@ data class GeneratedPdfResult(
 
 object DocumentProcessor {
 
+    // Precomputed 256-entry tone curves for instant document white-point cleanup & ink darkening
+    private val CRISP_COLOR_LUT = IntArray(256) { v ->
+        when {
+            v <= 36 -> 0
+            v >= 228 -> 255
+            else -> (((v - 36) * 255 + 96) / 192).coerceIn(0, 255)
+        }
+    }
+
+    private val GRAYSCALE_DOC_LUT = IntArray(256) { v ->
+        when {
+            v <= 18 -> 0
+            v >= 238 -> 255
+            else -> (((v - 18) * 255 + 110) / 220).coerceIn(0, 255)
+        }
+    }
+
+    private val BW_DOC_LUT = IntArray(256) { v ->
+        when {
+            v <= 108 -> 0
+            v >= 190 -> 255
+            else -> (((v - 108) * 255 + 41) / 82).coerceIn(0, 255)
+        }
+    }
+
     fun scansDirectory(context: Context): File {
         return File(context.filesDir, "scans").apply { mkdirs() }
     }
@@ -80,88 +106,317 @@ object DocumentProcessor {
 
     fun saveTempBitmap(context: Context, bitmap: Bitmap): EditableScanPage {
         val (id, file) = allocateTempScanFile(context)
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+        BufferedOutputStream(FileOutputStream(file), 32 * 1024).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
         }
         return EditableScanPage(id = id, rawFilePath = file.absolutePath)
     }
 
-    fun loadProcessedPageBitmap(page: EditableScanPage, maxDimension: Int = 2480): Bitmap? {
+    fun isPageCropped(crop: RectF): Boolean {
+        return crop.left > 0.005f || crop.top > 0.005f || crop.right < 0.995f || crop.bottom < 0.995f
+    }
+
+    private fun computeSafeHighResMaxDimension(): Int {
+        val rt = Runtime.getRuntime()
+        val usedBytes = rt.totalMemory() - rt.freeMemory()
+        val availableHeadroom = rt.maxMemory() - usedBytes
+        // Full 600 DPI A4 (4962 x 7014 ARGB_8888 = ~133 MB); use 7200 when >= 185 MB heap headroom exists
+        return if (availableHeadroom >= 185L * 1024L * 1024L) 7200 else 4096
+    }
+
+    fun loadProcessedPageBitmap(page: EditableScanPage, maxDimension: Int = 3600): Bitmap? {
+        return try {
+            decodeAndProcessInternal(page, maxDimension)
+        } catch (_: OutOfMemoryError) {
+            System.gc()
+            val fallbackDim = (maxDimension / 2).coerceAtLeast(1600)
+            runCatching { decodeAndProcessInternal(page, fallbackDim) }.getOrNull()
+        }
+    }
+
+    private fun decodeAndProcessInternal(page: EditableScanPage, maxDimension: Int): Bitmap? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(page.rawFilePath, opts)
         if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
 
-        var sample = 1
-        while (opts.outWidth / sample > maxDimension || opts.outHeight / sample > maxDimension) {
-            sample *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        var bmp = BitmapFactory.decodeFile(page.rawFilePath, decodeOpts) ?: return null
-
-        // 1. Apply rotation
         val normRot = ((page.rotationDegrees % 360) + 360) % 360
-        if (normRot != 0) {
-            val matrix = Matrix().apply { postRotate(normRot.toFloat()) }
-            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
-            if (rotated !== bmp) bmp.recycle()
-            bmp = rotated
-        }
+        val hasCrop = isPageCropped(page.cropNormalized)
 
-        // 2. Apply normalized crop
-        val c = page.cropNormalized
-        if (c.left > 0.005f || c.top > 0.005f || c.right < 0.995f || c.bottom < 0.995f) {
-            val left = (c.left.coerceIn(0f, 0.9f) * bmp.width).roundToInt()
-            val top = (c.top.coerceIn(0f, 0.9f) * bmp.height).roundToInt()
-            val right = (c.right.coerceIn(c.left + 0.08f, 1f) * bmp.width).roundToInt().coerceAtMost(bmp.width)
-            val bottom = (c.bottom.coerceIn(c.top + 0.08f, 1f) * bmp.height).roundToInt().coerceAtMost(bmp.height)
-            val w = (right - left).coerceAtLeast(1)
-            val h = (bottom - top).coerceAtLeast(1)
-            val cropped = Bitmap.createBitmap(bmp, left, top, w, h)
-            if (cropped !== bmp) bmp.recycle()
-            bmp = cropped
-        }
+        // When unrotated and cropped, decode only the target crop region via BitmapRegionDecoder
+        // so cropped text/IDs preserve full native 600 DPI sharpness.
+        var croppedAlready = false
+        var bmp: Bitmap? = null
 
-        // 3. Apply visual filter
-        if (page.filter != ScanFilter.ORIGINAL) {
-            val filtered = applyFilter(bmp, page.filter)
-            if (filtered !== bmp) bmp.recycle()
-            bmp = filtered
-        }
-        return bmp
-    }
-
-    fun applyFilter(src: Bitmap, filter: ScanFilter): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val cm = when (filter) {
-            ScanFilter.ORIGINAL -> ColorMatrix()
-            ScanFilter.GRAYSCALE -> ColorMatrix().apply { setSaturation(0f) }
-            ScanFilter.MAGIC_COLOR -> ColorMatrix(
-                floatArrayOf(
-                    1.28f, 0f, 0f, 0f, -22f,
-                    0f, 1.28f, 0f, 0f, -22f,
-                    0f, 0f, 1.28f, 0f, -22f,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-            ScanFilter.BW_DOCUMENT -> {
-                val gray = ColorMatrix().apply { setSaturation(0f) }
-                val contrast = ColorMatrix(
-                    floatArrayOf(
-                        2.3f, 0f, 0f, 0f, -150f,
-                        0f, 2.3f, 0f, 0f, -150f,
-                        0f, 0f, 2.3f, 0f, -150f,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-                gray.postConcat(contrast)
-                gray
+        if (hasCrop && normRot == 0) {
+            val c = page.cropNormalized
+            val left = (c.left.coerceIn(0f, 0.9f) * opts.outWidth).roundToInt()
+            val top = (c.top.coerceIn(0f, 0.9f) * opts.outHeight).roundToInt()
+            val right = (c.right.coerceIn(c.left + 0.08f, 1f) * opts.outWidth).roundToInt().coerceAtMost(opts.outWidth)
+            val bottom = (c.bottom.coerceIn(c.top + 0.08f, 1f) * opts.outHeight).roundToInt().coerceAtMost(opts.outHeight)
+            val regW = (right - left).coerceAtLeast(1)
+            val regH = (bottom - top).coerceAtLeast(1)
+            var regSample = 1
+            while (regW / regSample > maxDimension || regH / regSample > maxDimension) {
+                regSample *= 2
+            }
+            bmp = runCatching {
+                @Suppress("DEPRECATION")
+                val decoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    BitmapRegionDecoder.newInstance(page.rawFilePath)
+                } else {
+                    BitmapRegionDecoder.newInstance(page.rawFilePath, false)
+                }
+                decoder?.useDecoder { dec ->
+                    val regOpts = BitmapFactory.Options().apply {
+                        inSampleSize = regSample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inMutable = true
+                    }
+                    dec.decodeRegion(Rect(left, top, right, bottom), regOpts)
+                }
+            }.getOrNull()
+            if (bmp != null) {
+                croppedAlready = true
             }
         }
-        paint.colorFilter = ColorMatrixColorFilter(cm)
-        canvas.drawBitmap(src, 0f, 0f, paint)
-        return out
+
+        if (bmp == null) {
+            var sample = 1
+            while (opts.outWidth / sample > maxDimension || opts.outHeight / sample > maxDimension) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inMutable = true
+            }
+            bmp = BitmapFactory.decodeFile(page.rawFilePath, decodeOpts) ?: return null
+        }
+
+        var current = bmp!!
+
+        // 1. Apply rotation
+        if (normRot != 0) {
+            val matrix = Matrix().apply { postRotate(normRot.toFloat()) }
+            val rotated = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
+            if (rotated !== current) current.recycle()
+            current = rotated
+        }
+
+        // 2. Apply normalized crop (if not already region-decoded above)
+        if (hasCrop && !croppedAlready) {
+            val c = page.cropNormalized
+            val left = (c.left.coerceIn(0f, 0.9f) * current.width).roundToInt()
+            val top = (c.top.coerceIn(0f, 0.9f) * current.height).roundToInt()
+            val right = (c.right.coerceIn(c.left + 0.08f, 1f) * current.width).roundToInt().coerceAtMost(current.width)
+            val bottom = (c.bottom.coerceIn(c.top + 0.08f, 1f) * current.height).roundToInt().coerceAtMost(current.height)
+            val w = (right - left).coerceAtLeast(1)
+            val h = (bottom - top).coerceAtLeast(1)
+            val cropped = Bitmap.createBitmap(current, left, top, w, h)
+            if (cropped !== current) current.recycle()
+            current = cropped
+        }
+
+        // 3. Apply visual filter (in-place on mutable bitmap strips for zero duplicate heap allocation)
+        if (page.filter != ScanFilter.ORIGINAL) {
+            val filtered = applyFilter(current, page.filter)
+            if (filtered !== current) current.recycle()
+            current = filtered
+        }
+        return current
+    }
+
+    private inline fun <T> BitmapRegionDecoder.useDecoder(block: (BitmapRegionDecoder) -> T): T {
+        return try {
+            block(this)
+        } finally {
+            runCatching { recycle() }
+        }
+    }
+
+    /**
+     * Enhances document background whiteness, ink contrast, and glyph edge sharpness in-place
+     * across 128-row horizontal strips so 600 DPI (34.8 MP) scans never allocate a second full Bitmap.
+     */
+    fun applyFilter(src: Bitmap, filter: ScanFilter): Bitmap {
+        if (filter == ScanFilter.ORIGINAL) return src
+        val target = if (src.isMutable && src.config == Bitmap.Config.ARGB_8888) {
+            src
+        } else {
+            src.copy(Bitmap.Config.ARGB_8888, true)
+        }
+        applyStripFilterInPlace(target, filter)
+        return target
+    }
+
+    private fun applyStripFilterInPlace(bmp: Bitmap, filter: ScanFilter) {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return
+
+        // Step 1: Tone / white-point / contrast mapping in 128-row strips
+        val stripRows = 128.coerceAtMost(h)
+        val stripBuf = IntArray(w * stripRows)
+        var startY = 0
+        while (startY < h) {
+            val rows = minOf(stripRows, h - startY)
+            bmp.getPixels(stripBuf, 0, w, 0, startY, w, rows)
+            val count = w * rows
+            when (filter) {
+                ScanFilter.MAGIC_COLOR -> {
+                    for (i in 0 until count) {
+                        val px = stripBuf[i]
+                        val a = px and -0x1000000
+                        val r = CRISP_COLOR_LUT[(px ushr 16) and 0xFF]
+                        val g = CRISP_COLOR_LUT[(px ushr 8) and 0xFF]
+                        val b = CRISP_COLOR_LUT[px and 0xFF]
+                        // Subtle 1.12x chroma boost for stamps, signatures, and colored headers
+                        val lum = (54 * r + 183 * g + 19 * b) shr 8
+                        val nr = (lum + (((r - lum) * 286) shr 8)).coerceIn(0, 255)
+                        val ng = (lum + (((g - lum) * 286) shr 8)).coerceIn(0, 255)
+                        val nb = (lum + (((b - lum) * 286) shr 8)).coerceIn(0, 255)
+                        stripBuf[i] = a or (nr shl 16) or (ng shl 8) or nb
+                    }
+                }
+                ScanFilter.GRAYSCALE -> {
+                    for (i in 0 until count) {
+                        val px = stripBuf[i]
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        val v = GRAYSCALE_DOC_LUT[(54 * r + 183 * g + 19 * b) shr 8]
+                        stripBuf[i] = (px and -0x1000000) or (v shl 16) or (v shl 8) or v
+                    }
+                }
+                ScanFilter.BW_DOCUMENT -> {
+                    for (i in 0 until count) {
+                        val px = stripBuf[i]
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        val v = BW_DOC_LUT[(54 * r + 183 * g + 19 * b) shr 8]
+                        stripBuf[i] = (px and -0x1000000) or (v shl 16) or (v shl 8) or v
+                    }
+                }
+                ScanFilter.ORIGINAL -> Unit
+            }
+            bmp.setPixels(stripBuf, 0, w, 0, startY, w, rows)
+            startY += rows
+        }
+
+        // Step 2: Noise-gated 3x3 luminance unsharp mask on Crisp Color & Grayscale for razor-sharp text edges
+        if ((filter == ScanFilter.MAGIC_COLOR || filter == ScanFilter.GRAYSCALE) && w >= 4 && h >= 4) {
+            applyNoiseGatedEdgeSharpenInPlace(bmp)
+        }
+    }
+
+    private fun applyNoiseGatedEdgeSharpenInPlace(bmp: Bitmap) {
+        val w = bmp.width
+        val h = bmp.height
+        val prevRow = IntArray(w)
+        val currRow = IntArray(w)
+        val nextRow = IntArray(w)
+        val outRow = IntArray(w)
+
+        bmp.getPixels(prevRow, 0, w, 0, 0, w, 1)
+        bmp.getPixels(currRow, 0, w, 0, 1, w, 1)
+
+        for (y in 1 until h - 1) {
+            bmp.getPixels(nextRow, 0, w, 0, y + 1, w, 1)
+            outRow[0] = currRow[0]
+            outRow[w - 1] = currRow[w - 1]
+
+            for (x in 1 until w - 1) {
+                val c = currRow[x]
+                val cr = (c ushr 16) and 0xFF
+                val cg = (c ushr 8) and 0xFF
+                val cb = c and 0xFF
+                val cLum = (54 * cr + 183 * cg + 19 * cb) shr 8
+
+                val l = currRow[x - 1]
+                val r = currRow[x + 1]
+                val t = prevRow[x]
+                val b = nextRow[x]
+
+                val nLumSum =
+                    (((54 * ((l ushr 16) and 0xFF) + 183 * ((l ushr 8) and 0xFF) + 19 * (l and 0xFF)) shr 8) +
+                        ((54 * ((r ushr 16) and 0xFF) + 183 * ((r ushr 8) and 0xFF) + 19 * (r and 0xFF)) shr 8) +
+                        ((54 * ((t ushr 16) and 0xFF) + 183 * ((t ushr 8) and 0xFF) + 19 * (t and 0xFF)) shr 8) +
+                        ((54 * ((b ushr 16) and 0xFF) + 183 * ((b ushr 8) and 0xFF) + 19 * (b and 0xFF)) shr 8))
+
+                val laplacian = (cLum shl 2) - nLumSum
+                // Gate out flat paper noise (< 36 sum diff ~ 9 gray levels) while sharpening genuine ink edges
+                if (laplacian > 36 || laplacian < -36) {
+                    val delta = (laplacian * 96) shr 10 // ~0.375 unsharp strength
+                    val nr = (cr + delta).coerceIn(0, 255)
+                    val ng = (cg + delta).coerceIn(0, 255)
+                    val nb = (cb + delta).coerceIn(0, 255)
+                    outRow[x] = (c and -0x1000000) or (nr shl 16) or (ng shl 8) or nb
+                } else {
+                    outRow[x] = c
+                }
+            }
+
+            bmp.setPixels(outRow, 0, w, 0, y, w, 1)
+            System.arraycopy(currRow, 0, prevRow, 0, w)
+            System.arraycopy(nextRow, 0, currRow, 0, w)
+        }
+    }
+
+    private data class PreparedPageJpeg(
+        val file: File,
+        val meta: JpegImageMeta,
+        val pdfRotationDegrees: Int,
+        val deleteAfterWrite: Boolean
+    )
+
+    private fun preparePageJpegForPdf(
+        context: Context,
+        page: EditableScanPage,
+        maxFilteredDim: Int
+    ): PreparedPageJpeg? {
+        val rawFile = File(page.rawFilePath)
+        if (!rawFile.exists()) return null
+
+        val normRot = ((page.rotationDegrees % 360) + 360) % 360
+        val hasCrop = isPageCropped(page.cropNormalized)
+
+        // Zero-loss fast path: embed the scanner's native 600 DPI (34.8 MP / >8K) JPEG stream directly!
+        // Even 90/180/270-degree rotations are applied losslessly via PDF coordinate transformation matrices.
+        if (!hasCrop && page.filter == ScanFilter.ORIGINAL) {
+            val directMeta = HighResPdfWriter.inspectJpegFile(rawFile)
+            if (directMeta != null) {
+                return PreparedPageJpeg(
+                    file = rawFile,
+                    meta = directMeta,
+                    pdfRotationDegrees = normRot,
+                    deleteAfterWrite = false
+                )
+            }
+        }
+
+        // High-resolution processed path (when cropped or filtered): preserve up to full 600 DPI
+        val processedBmp = loadProcessedPageBitmap(page, maxDimension = maxFilteredDim) ?: return null
+        val tempJpeg = File(tempPagesDirectory(context), "pdf_embed_${System.nanoTime()}.jpg")
+        try {
+            val encodeQuality = if (page.filter == ScanFilter.BW_DOCUMENT) 92 else 94
+            BufferedOutputStream(FileOutputStream(tempJpeg), 64 * 1024).use { bos ->
+                processedBmp.compress(Bitmap.CompressFormat.JPEG, encodeQuality, bos)
+            }
+        } finally {
+            processedBmp.recycle()
+        }
+
+        val encodedMeta = HighResPdfWriter.inspectJpegFile(tempJpeg) ?: run {
+            tempJpeg.delete()
+            return null
+        }
+        return PreparedPageJpeg(
+            file = tempJpeg,
+            meta = encodedMeta,
+            pdfRotationDegrees = 0,
+            deleteAfterWrite = true
+        )
     }
 
     suspend fun generatePdfFromPages(
@@ -170,86 +425,103 @@ object DocumentProcessor {
         documentTitle: String,
         enableOcr: Boolean,
         idCardTwoSidedMode: Boolean = false,
-        pageWidthPt: Int = 595,  // A4
-        pageHeightPt: Int = 842
+        pageWidthPt: Int = 595,  // A4 (210 mm)
+        pageHeightPt: Int = 842  // A4 (297 mm)
     ): GeneratedPdfResult = withContext(Dispatchers.IO) {
         val recognizer = if (enableOcr) {
             TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         } else null
 
-        val pdfDoc = PdfDocument()
         val allTextBuilder = StringBuilder()
-        var outputPageNumber = 0
+        val sheets = mutableListOf<PdfSheetSpec>()
+        val maxFilteredDim = computeSafeHighResMaxDimension()
 
         try {
             if (idCardTwoSidedMode && pages.size >= 2) {
-                // Group pairs of scans (Front + Back) onto single A4/Letter sheets
+                val sheetW = pageWidthPt.toFloat()
+                val sheetH = pageHeightPt.toFloat()
+                val margin = 36f
+                val slotW = sheetW - margin * 2f
+                val slotH = (sheetH - margin * 3f) / 2f
+
                 for (pair in pages.chunked(2)) {
-                    outputPageNumber++
-                    val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, outputPageNumber).create()
-                    val pdfPage = pdfDoc.startPage(pageInfo)
-                    val canvas = pdfPage.canvas
-                    canvas.drawColor(Color.WHITE)
-
-                    val margin = 48f
-                    val slotW = pageWidthPt - margin * 2
-                    val slotH = (pageHeightPt - margin * 3) / 2f
-
+                    val placements = mutableListOf<PdfImagePlacement>()
                     pair.forEachIndexed { idx, scanPage ->
-                        val bmp = loadProcessedPageBitmap(scanPage, maxDimension = 1800)
-                        if (bmp != null) {
-                            val topOffset = margin + idx * (slotH + margin)
-                            val dest = fitInsideRect(
-                                bmp.width,
-                                bmp.height,
-                                RectF(margin, topOffset, margin + slotW, topOffset + slotH)
-                            )
-                            canvas.drawBitmap(bmp, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
+                        val prepared = preparePageJpegForPdf(context, scanPage, maxFilteredDim) ?: return@forEachIndexed
+                        val orientedW = prepared.meta.orientedWidth(prepared.pdfRotationDegrees)
+                        val orientedH = prepared.meta.orientedHeight(prepared.pdfRotationDegrees)
+                        val topOffset = margin + idx * (slotH + margin)
+                        val dest = fitInsideRect(
+                            orientedW,
+                            orientedH,
+                            RectF(margin, topOffset, margin + slotW, topOffset + slotH)
+                        )
+                        val ocrLines = if (recognizer != null) {
+                            extractPageOcrLines(recognizer, scanPage, dest, allTextBuilder, null)
+                        } else emptyList()
 
-                            if (recognizer != null) {
-                                val ocr = runCatching {
-                                    recognizer.process(InputImage.fromBitmap(bmp, 0)).await()
-                                }.getOrNull()
-                                if (ocr != null && ocr.text.isNotBlank()) {
-                                    allTextBuilder.appendLine(ocr.text.trim())
-                                    drawInvisibleOcrLayer(canvas, ocr, bmp.width, bmp.height, dest)
-                                }
-                            }
-                            bmp.recycle()
-                        }
+                        placements.add(
+                            PdfImagePlacement(
+                                jpegFile = prepared.file,
+                                meta = prepared.meta,
+                                destRectTopDown = PdfBox(dest.left, dest.top, dest.right, dest.bottom),
+                                rotationDegrees = prepared.pdfRotationDegrees,
+                                ocrLines = ocrLines,
+                                deleteFileAfterWrite = prepared.deleteAfterWrite
+                            )
+                        )
                     }
-                    pdfDoc.finishPage(pdfPage)
+                    if (placements.isNotEmpty()) {
+                        sheets.add(
+                            PdfSheetSpec(
+                                pageWidthPt = sheetW,
+                                pageHeightPt = sheetH,
+                                placements = placements
+                            )
+                        )
+                    }
                 }
             } else {
-                val targetDim = if (enableOcr) 2000 else 1650
+                val portraitW = minOf(pageWidthPt, pageHeightPt).toFloat()
+                val portraitH = maxOf(pageWidthPt, pageHeightPt).toFloat()
+
                 for (scanPage in pages) {
-                    val bmp = loadProcessedPageBitmap(scanPage, maxDimension = targetDim) ?: continue
-                    outputPageNumber++
-                    val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, outputPageNumber).create()
-                    val pdfPage = pdfDoc.startPage(pageInfo)
-                    val canvas = pdfPage.canvas
-                    canvas.drawColor(Color.WHITE)
+                    val prepared = preparePageJpegForPdf(context, scanPage, maxFilteredDim) ?: continue
+                    val orientedW = prepared.meta.orientedWidth(prepared.pdfRotationDegrees)
+                    val orientedH = prepared.meta.orientedHeight(prepared.pdfRotationDegrees)
 
+                    val isLandscape = orientedW > orientedH
+                    val sheetW = if (isLandscape) portraitH else portraitW
+                    val sheetH = if (isLandscape) portraitW else portraitH
+
+                    // Full-bleed 1:1 physical page fit (no artificial 18 pt border shrinkage)
                     val dest = fitInsideRect(
-                        bmp.width,
-                        bmp.height,
-                        RectF(18f, 18f, pageWidthPt - 18f, pageHeightPt - 18f)
+                        orientedW,
+                        orientedH,
+                        RectF(0f, 0f, sheetW, sheetH)
                     )
-                    canvas.drawBitmap(bmp, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
 
-                    if (recognizer != null) {
-                        val ocr = runCatching {
-                            recognizer.process(InputImage.fromBitmap(bmp, 0)).await()
-                        }.getOrNull()
-                        if (ocr != null && ocr.text.isNotBlank()) {
-                            if (allTextBuilder.isNotEmpty()) allTextBuilder.append("\n\n--- Page $outputPageNumber ---\n")
-                            allTextBuilder.append(ocr.text.trim())
-                            drawInvisibleOcrLayer(canvas, ocr, bmp.width, bmp.height, dest)
-                        }
-                    }
+                    val nextPageNum = sheets.size + 1
+                    val ocrLines = if (recognizer != null) {
+                        extractPageOcrLines(recognizer, scanPage, dest, allTextBuilder, nextPageNum)
+                    } else emptyList()
 
-                    pdfDoc.finishPage(pdfPage)
-                    bmp.recycle()
+                    sheets.add(
+                        PdfSheetSpec(
+                            pageWidthPt = sheetW,
+                            pageHeightPt = sheetH,
+                            placements = listOf(
+                                PdfImagePlacement(
+                                    jpegFile = prepared.file,
+                                    meta = prepared.meta,
+                                    destRectTopDown = PdfBox(dest.left, dest.top, dest.right, dest.bottom),
+                                    rotationDegrees = prepared.pdfRotationDegrees,
+                                    ocrLines = ocrLines,
+                                    deleteFileAfterWrite = prepared.deleteAfterWrite
+                                )
+                            )
+                        )
+                    )
                 }
             }
 
@@ -257,45 +529,76 @@ object DocumentProcessor {
                 "Scan_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             }
             val outFile = File(scansDirectory(context), "$safeName.pdf")
-            FileOutputStream(outFile).use { fos ->
-                pdfDoc.writeTo(fos)
+
+            if (sheets.isNotEmpty()) {
+                HighResPdfWriter.writePdf(outFile, sheets)
+            } else {
+                // Empty fallback sheet if every input file was unreadable
+                val fallback = PdfDocument()
+                val p = fallback.startPage(PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, 1).create())
+                p.canvas.drawColor(Color.WHITE)
+                fallback.finishPage(p)
+                FileOutputStream(outFile).use { fallback.writeTo(it) }
+                fallback.close()
             }
+
             GeneratedPdfResult(
                 pdfFile = outFile,
-                pageCount = outputPageNumber.coerceAtLeast(1),
+                pageCount = sheets.size.coerceAtLeast(1),
                 extractedText = allTextBuilder.toString().trim(),
                 hasOcr = enableOcr && allTextBuilder.isNotEmpty()
             )
         } finally {
-            pdfDoc.close()
             recognizer?.close()
         }
     }
 
-    private fun drawInvisibleOcrLayer(
-        canvas: Canvas,
-        ocr: Text,
-        srcWidth: Int,
-        srcHeight: Int,
-        destRect: RectF
-    ) {
-        val scaleX = destRect.width() / srcWidth.toFloat()
-        val scaleY = destRect.height() / srcHeight.toFloat()
-        val textPaint = Paint().apply {
-            color = Color.argb(1, 0, 0, 0) // Visually transparent, embedded as selectable PDF text
-            typeface = Typeface.SANS_SERIF
-        }
-        for (block in ocr.textBlocks) {
-            for (line in block.lines) {
-                val box: Rect = line.boundingBox ?: continue
-                val lineText = line.text.trim()
-                if (lineText.isEmpty()) continue
-                val targetHeight = (box.height() * scaleY).coerceIn(6f, 48f)
-                textPaint.textSize = targetHeight * 0.85f
-                val x = destRect.left + box.left * scaleX
-                val y = destRect.top + box.bottom * scaleY
-                canvas.drawText(lineText, x, y, textPaint)
+    private suspend fun extractPageOcrLines(
+        recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        scanPage: EditableScanPage,
+        destRect: RectF,
+        allTextBuilder: StringBuilder,
+        pageHeaderNumber: Int?
+    ): List<PdfOcrLine> {
+        // 2200 px is the accuracy/latency sweet spot for ML Kit Text Recognition while keeping the PDF image at full 600 DPI
+        val ocrBmp = loadProcessedPageBitmap(scanPage, maxDimension = 2200) ?: return emptyList()
+        return try {
+            val ocr: Text? = runCatching {
+                recognizer.process(InputImage.fromBitmap(ocrBmp, 0)).await()
+            }.getOrNull()
+            if (ocr == null || ocr.text.isBlank()) {
+                emptyList()
+            } else {
+                if (pageHeaderNumber != null && allTextBuilder.isNotEmpty()) {
+                    allTextBuilder.append("\n\n--- Page $pageHeaderNumber ---\n")
+                } else if (pageHeaderNumber == null && allTextBuilder.isNotEmpty()) {
+                    allTextBuilder.append('\n')
+                }
+                allTextBuilder.append(ocr.text.trim())
+
+                val scaleX = destRect.width() / ocrBmp.width.toFloat()
+                val scaleY = destRect.height() / ocrBmp.height.toFloat()
+                val lines = mutableListOf<PdfOcrLine>()
+                for (block in ocr.textBlocks) {
+                    for (line in block.lines) {
+                        val box: Rect = line.boundingBox ?: continue
+                        val lineText = line.text.trim()
+                        if (lineText.isEmpty()) continue
+                        val fontSize = (box.height() * scaleY * 0.85f).coerceIn(5f, 48f)
+                        lines.add(
+                            PdfOcrLine(
+                                text = lineText,
+                                leftPt = destRect.left + box.left * scaleX,
+                                baselineFromTopPt = destRect.top + box.bottom * scaleY,
+                                fontSizePt = fontSize
+                            )
+                        )
+                    }
+                }
+                lines
             }
+        } finally {
+            ocrBmp.recycle()
         }
     }
 
@@ -529,15 +832,37 @@ object DocumentProcessor {
         }
     }
 
-    fun decodeUriBitmap(context: Context, uri: Uri, maxDim: Int = 2400): Bitmap? {
+    fun decodeUriBitmap(context: Context, uri: Uri, maxDim: Int = 4962): Bitmap? {
         return try {
+            val exifRotation = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    when (ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                } ?: 0f
+            }.getOrDefault(0f)
+
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            val decoded = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                ?: return null
+            if (exifRotation != 0f) {
+                val matrix = Matrix().apply { postRotate(exifRotation) }
+                val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                if (rotated !== decoded) decoded.recycle()
+                rotated
+            } else {
+                decoded
+            }
+        } catch (_: OutOfMemoryError) {
+            if (maxDim > 2400) decodeUriBitmap(context, uri, maxDim = 2400) else null
         } catch (_: Exception) {
             null
         }

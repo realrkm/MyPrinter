@@ -139,7 +139,7 @@ fun ScanStudioScreen(
     LaunchedEffect(currentPage) {
         previewBitmap = if (currentPage != null) {
             withContext(Dispatchers.IO) {
-                DocumentProcessor.loadProcessedPageBitmap(currentPage, maxDimension = 960)
+                DocumentProcessor.loadProcessedPageBitmap(currentPage, maxDimension = 3600)
             }
         } else null
     }

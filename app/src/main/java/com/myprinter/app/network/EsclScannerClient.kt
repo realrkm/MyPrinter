@@ -5,7 +5,7 @@ import android.graphics.BitmapFactory
 import com.myprinter.app.pdf.LiveScanFrame
 import com.myprinter.app.pdf.ProgressiveScanDecoder
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -16,7 +16,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
-import java.io.ByteArrayOutputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.StringReader
@@ -34,6 +34,8 @@ data class ScannerCapabilities(
     val maxHeight300Dpi: Int = 3508, // 11.69 in * 300 (A4)
     val supportedResolutions: List<Int> = listOf(150, 200, 300, 600),
     val supportedColorModes: List<String> = listOf("RGB24", "Grayscale8"),
+    val supportedIntents: List<String> = emptyList(),
+    val minCompressionFactor: Int? = null,
     val scannerState: String = "Idle"
 )
 
@@ -64,19 +66,176 @@ data class ScanSettings(
 )
 
 sealed class ScanOutcome {
-    data class Success(val imageFile: File) : ScanOutcome()
+    data class Success(val imageFile: File, val additionalFiles: List<File> = emptyList()) : ScanOutcome() {
+        val allFiles: List<File> get() = listOf(imageFile) + additionalFiles
+    }
     data class Error(val message: String) : ScanOutcome()
 }
 
 /**
+ * Append-only growable byte buffer that exposes zero-copy immutable prefix snapshots `(array, length)`
+ * so progressive preview decoding never copies multi-megabyte scan buffers on every frame tick.
+ */
+private class ProgressiveByteAccumulator(
+    initialCapacity: Int = 1024 * 1024,
+    private val maxCapacity: Int = 36 * 1024 * 1024
+) {
+    private var buf = ByteArray(initialCapacity)
+    var size: Int = 0
+        private set
+
+    fun append(src: ByteArray, offset: Int, len: Int) {
+        if (len <= 0 || size >= maxCapacity) return
+        val writable = len.coerceAtMost(maxCapacity - size)
+        if (writable <= 0) return
+        val needed = size + writable
+        if (needed > buf.size) {
+            var newCap = buf.size
+            while (newCap < needed && newCap < maxCapacity) {
+                newCap = (newCap * 2).coerceAtMost(maxCapacity)
+            }
+            val grown = ByteArray(maxOf(newCap, needed))
+            System.arraycopy(buf, 0, grown, 0, size)
+            buf = grown
+        }
+        System.arraycopy(src, offset, buf, size, writable)
+        size += writable
+    }
+
+    fun snapshot(): Pair<ByteArray, Int> = buf to size
+}
+
+/**
  * High-speed Mopria eSCL / Apple AirScan REST/XML Scanner Client (/eSCL/ endpoints)
- * with real-time progressive flatbed scan preview and mid-scan cancellation.
+ * with true first-response endpoint racing, hardware quality negotiation, zero-copy progressive
+ * flatbed scan preview, continuous multi-page ADF streaming, and mid-scan cancellation.
  */
 class EsclScannerClient(private val context: Context) {
 
     companion object {
         private val capabilityCache = ConcurrentHashMap<String, ScannerCapabilities>()
-        private const val MAX_PREVIEW_BUFFER_BYTES = 24 * 1024 * 1024 // 24 MB cap
+        private const val SOCKET_CHUNK_BYTES = 32 * 1024
+        private const val DISK_BUFFER_BYTES = 64 * 1024
+
+        internal fun buildScanSettingsXml(
+            source: String,
+            colorMode: String,
+            dpi: Int,
+            width300: Int,
+            height300: Int,
+            intent: String? = null,
+            compressionFactor: Int? = null
+        ): String = buildString {
+            appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+            appendLine("""<scan:ScanSettings xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm" xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03">""")
+            appendLine("""    <pwg:Version>2.0</pwg:Version>""")
+            if (!intent.isNullOrBlank()) {
+                appendLine("""    <pwg:Intent>$intent</pwg:Intent>""")
+            }
+            appendLine("""    <pwg:ScanRegions>""")
+            appendLine("""        <pwg:ScanRegion>""")
+            appendLine("""            <pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>""")
+            appendLine("""            <pwg:XOffset>0</pwg:XOffset>""")
+            appendLine("""            <pwg:YOffset>0</pwg:YOffset>""")
+            appendLine("""            <pwg:Width>$width300</pwg:Width>""")
+            appendLine("""            <pwg:Height>$height300</pwg:Height>""")
+            appendLine("""        </pwg:ScanRegion>""")
+            appendLine("""    </pwg:ScanRegions>""")
+            appendLine("""    <pwg:InputSource>$source</pwg:InputSource>""")
+            appendLine("""    <pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>""")
+            appendLine("""    <scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt>""")
+            appendLine("""    <scan:ColorMode>$colorMode</scan:ColorMode>""")
+            appendLine("""    <scan:XResolution>$dpi</scan:XResolution>""")
+            appendLine("""    <scan:YResolution>$dpi</scan:YResolution>""")
+            if (compressionFactor != null) {
+                appendLine("""    <scan:CompressionFactor>$compressionFactor</scan:CompressionFactor>""")
+            }
+            append("""</scan:ScanSettings>""")
+        }
+
+        internal fun parseCapabilitiesXml(
+            baseUrl: String,
+            xml: String,
+            state: String = "Idle"
+        ): ScannerCapabilities {
+            var makeModel = ""
+            var serial = ""
+            var hasPlaten = false
+            var hasAdf = false
+            var maxWidth = 2550
+            var maxHeight = 3508
+            val resolutions = mutableSetOf<Int>()
+            val colorModes = mutableSetOf<String>()
+            val intents = mutableSetOf<String>()
+            var minCompression: Int? = null
+
+            try {
+                val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
+                val parser = factory.newPullParser()
+                parser.setInput(StringReader(xml))
+                var event = parser.eventType
+                val tagStack = ArrayDeque<String>()
+
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    when (event) {
+                        XmlPullParser.START_TAG -> {
+                            val name = parser.name ?: ""
+                            tagStack.addLast(name)
+                            if (name.equals("Platen", true)) hasPlaten = true
+                            if (name.equals("Adf", true)) hasAdf = true
+                        }
+                        XmlPullParser.TEXT -> {
+                            val txt = parser.text?.trim().orEmpty()
+                            val currentTag = tagStack.lastOrNull().orEmpty()
+                            if (txt.isNotEmpty() && currentTag.isNotEmpty()) {
+                                val inCompSupport = tagStack.any { it.equals("CompressionFactorSupport", true) }
+                                val inXResRange = tagStack.any { it.equals("XResolutionRange", true) }
+                                when {
+                                    currentTag.equals("MakeAndModel", true) && makeModel.isEmpty() -> makeModel = txt
+                                    currentTag.equals("SerialNumber", true) && serial.isEmpty() -> serial = txt
+                                    currentTag.equals("MaxWidth", true) -> txt.toIntOrNull()?.let { maxWidth = maxOf(maxWidth, it) }
+                                    currentTag.equals("MaxHeight", true) -> txt.toIntOrNull()?.let { maxHeight = maxOf(maxHeight, it) }
+                                    currentTag.equals("XResolution", true) || currentTag.equals("MaxOpticalXResolution", true) ->
+                                        txt.toIntOrNull()?.let { resolutions.add(it) }
+                                    inXResRange && currentTag.equals("Max", true) -> {
+                                        txt.toIntOrNull()?.let { maxDpi ->
+                                            listOf(150, 200, 300, 600, 1200).filter { it <= maxDpi }.forEach { resolutions.add(it) }
+                                        }
+                                    }
+                                    currentTag.equals("ColorMode", true) -> colorModes.add(txt)
+                                    currentTag.equals("Intent", true) -> intents.add(txt)
+                                    inCompSupport && currentTag.equals("Min", true) -> {
+                                        txt.toIntOrNull()?.coerceAtLeast(0)?.let { v ->
+                                            minCompression = minCompression?.let { minOf(it, v) } ?: v
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        XmlPullParser.END_TAG -> {
+                            if (tagStack.isNotEmpty()) tagStack.removeLast()
+                        }
+                    }
+                    event = parser.next()
+                }
+            } catch (_: Exception) {
+            }
+
+            return ScannerCapabilities(
+                baseUrl = baseUrl,
+                makeAndModel = makeModel,
+                serialNumber = serial,
+                hasPlaten = hasPlaten || !hasAdf,
+                hasAdf = hasAdf,
+                maxWidth300Dpi = maxWidth,
+                maxHeight300Dpi = maxHeight,
+                supportedResolutions = resolutions.sorted().ifEmpty { listOf(150, 200, 300, 600) },
+                supportedColorModes = colorModes.toList().ifEmpty { listOf("RGB24", "Grayscale8") },
+                supportedIntents = intents.toList(),
+                minCompressionFactor = minCompression,
+                scannerState = state
+            )
+        }
     }
 
     @Volatile
@@ -129,9 +288,10 @@ class EsclScannerClient(private val context: Context) {
         val client = WifiNetworkHelper.createLanHttpClient(context, connectTimeoutMs = 1_400L, readTimeoutMs = 2_800L)
 
         val winner = coroutineScope {
+            val resultChannel = Channel<ScannerCapabilities?>(candidates.size)
             val jobs = candidates.map { baseUrl ->
-                async {
-                    try {
+                launch {
+                    val parsed = try {
                         val req = Request.Builder()
                             .url("$baseUrl/ScannerCapabilities")
                             .get()
@@ -140,23 +300,28 @@ class EsclScannerClient(private val context: Context) {
                             if (resp.isSuccessful) {
                                 val xml = resp.body?.string().orEmpty()
                                 if (xml.contains("ScannerCapabilities", ignoreCase = true)) {
-                                    parseCapabilities(baseUrl, xml, "Idle")
+                                    parseCapabilitiesXml(baseUrl, xml, "Idle")
                                 } else null
                             } else null
                         }
                     } catch (_: Exception) {
                         null
                     }
+                    resultChannel.send(parsed)
                 }
             }
+
             var found: ScannerCapabilities? = null
-            for (job in jobs) {
-                val res = job.await()
-                if (res != null && found == null) {
+            var received = 0
+            while (received < candidates.size && found == null) {
+                val res = resultChannel.receive()
+                received++
+                if (res != null) {
                     found = res
                     jobs.forEach { if (it.isActive) it.cancel() }
                 }
             }
+            resultChannel.close()
             found
         }
 
@@ -167,14 +332,15 @@ class EsclScannerClient(private val context: Context) {
     }
 
     /**
-     * Streams the scanned JPEG directly from the printer's /NextDocument HTTP socket to [destFile]
-     * while concurrently decoding progressive top-to-bottom strips via [onProgress] so the user
-     * watches the flatbed scan appear continuously in real time.
+     * Streams scanned JPEG page(s) directly from the printer's /NextDocument HTTP socket to disk
+     * while concurrently decoding progressive top-to-bottom strips via [onProgress].
+     * For ADF feeders, automatically continues pulling consecutive sheets until the feeder is empty (HTTP 404).
      */
     suspend fun scanSinglePageToFile(
         capabilities: ScannerCapabilities,
         settings: ScanSettings,
         destFile: File,
+        allocateExtraPageFile: (() -> File)? = null,
         onProgress: (LiveScanFrame) -> Unit = {}
     ): ScanOutcome = withContext(Dispatchers.IO) {
         cancelRequested.set(false)
@@ -185,7 +351,7 @@ class EsclScannerClient(private val context: Context) {
                 progressFraction = 0.01f,
                 pageAspectRatio = defaultAspect,
                 bytesReceived = 0L,
-                statusMessage = "Warming up scanner lamp..."
+                statusMessage = "Warming up scanner (${settings.dpi} DPI)..."
             )
         )
 
@@ -211,109 +377,139 @@ class EsclScannerClient(private val context: Context) {
         val heightUnits = ((settings.paperSize.heightInches * 300.0).roundToInt())
             .coerceAtMost(capabilities.maxHeight300Dpi)
 
-        val sourceVal = if (settings.source == ScanSource.ADF && capabilities.hasAdf) "Feeder" else "Platen"
-        val xmlPayload = buildScanSettingsXml(
-            source = sourceVal,
-            colorMode = actualColor,
-            dpi = actualDpi,
-            width300 = widthUnits,
-            height300 = heightUnits
-        )
+        val isAdfScan = settings.source == ScanSource.ADF && capabilities.hasAdf
+        val sourceVal = if (isAdfScan) "Feeder" else "Platen"
 
-        val createJobReq = Request.Builder()
-            .url("${capabilities.baseUrl}/ScanJobs")
-            .post(xmlPayload.toRequestBody("text/xml; charset=utf-8".toMediaType()))
-            .build()
+        val preferredIntent = selectHardwareIntent(capabilities, settings)
+        val preferredCompression = capabilities.minCompressionFactor
 
         var jobUrl: String? = null
         try {
-            val initCall = client.newCall(createJobReq)
-            activeDocumentCall = initCall
-            var initError: ScanOutcome.Error? = null
-            initCall.execute().use { resp ->
-                if (resp.code != 201 && !resp.isSuccessful) {
-                    val reason = when (resp.code) {
-                        409 -> "Scanner is busy or finishing previous job. Try again in a moment."
-                        503 -> "Scanner unavailable — check scanner lid or paper feeder."
-                        else -> "Scanner rejected scan request (HTTP ${resp.code})."
-                    }
-                    initError = ScanOutcome.Error(reason)
-                } else {
-                    val loc = resp.header("Location")
-                    if (loc == null) {
-                        initError = ScanOutcome.Error("Scanner accepted job but returned no Location header.")
-                    } else {
-                        jobUrl = resolveJobLocation(capabilities.baseUrl, loc)
-                    }
-                }
-            }
-            if (initError != null) return@withContext initError!!
+            val initResult = submitScanJobWithFallback(
+                client = client,
+                capabilities = capabilities,
+                source = sourceVal,
+                colorMode = actualColor,
+                dpi = actualDpi,
+                width300 = widthUnits,
+                height300 = heightUnits,
+                intent = preferredIntent,
+                compressionFactor = preferredCompression
+            )
+            if (initResult.error != null) return@withContext initResult.error
+            jobUrl = initResult.jobUrl
 
             val resolvedJobUrl = jobUrl!!
             activeScanJobUrl = resolvedJobUrl
             val nextDocUrl = "${resolvedJobUrl.trimEnd('/')}/NextDocument"
 
+            val savedFiles = mutableListOf<File>()
             var lastError = "Failed to retrieve scanned image."
-            var keepPolling = true
-            var attempt = 1
+            var keepFetchingPages = true
 
-            while (attempt <= 12 && keepPolling && !cancelRequested.get()) {
-                val docReq = Request.Builder().url(nextDocUrl).get().build()
-                val docCall = client.newCall(docReq)
-                activeDocumentCall = docCall
-                var savedOk = false
+            while (keepFetchingPages && !cancelRequested.get()) {
+                val targetFile = if (savedFiles.isEmpty()) {
+                    destFile
+                } else {
+                    allocateExtraPageFile?.invoke() ?: run {
+                        keepFetchingPages = false
+                        null
+                    }
+                } ?: break
 
-                docCall.execute().use { docResp ->
-                    if (docResp.isSuccessful) {
-                        val body = docResp.body
-                        if (body != null) {
-                            streamBodyWithProgressivePreview(
-                                inputStream = body.byteStream(),
-                                destFile = destFile,
-                                defaultAspect = defaultAspect,
-                                applyBwFilter = settings.colorMode == ScanColorMode.BLACK_AND_WHITE,
-                                onProgress = onProgress
-                            )
-                            if (!cancelRequested.get() && destFile.length() > 128L && isValidImageFile(destFile)) {
-                                savedOk = true
-                                keepPolling = false
-                            } else {
-                                destFile.delete()
-                                lastError = if (cancelRequested.get()) "Scan canceled"
-                                else "Scanner returned an unsupported document stream."
-                                keepPolling = false
+                var attempt = 1
+                var pageDone = false
+                val pageNumber = savedFiles.size + 1
+
+                while (attempt <= 12 && !pageDone && !cancelRequested.get()) {
+                    val docReq = Request.Builder().url(nextDocUrl).get().build()
+                    val docCall = client.newCall(docReq)
+                    activeDocumentCall = docCall
+
+                    docCall.execute().use { docResp ->
+                        when {
+                            docResp.isSuccessful -> {
+                                val body = docResp.body
+                                if (body != null) {
+                                    streamBodyWithProgressivePreview(
+                                        inputStream = body.byteStream(),
+                                        destFile = targetFile,
+                                        defaultAspect = defaultAspect,
+                                        applyBwFilter = settings.colorMode == ScanColorMode.BLACK_AND_WHITE,
+                                        pageLabelPrefix = if (isAdfScan) "Scanning feeder p.$pageNumber" else "Scanning flatbed",
+                                        onProgress = onProgress
+                                    )
+                                    if (!cancelRequested.get() && targetFile.length() > 128L && isValidImageFile(targetFile)) {
+                                        savedFiles.add(targetFile)
+                                        pageDone = true
+                                        if (!isAdfScan || allocateExtraPageFile == null) {
+                                            keepFetchingPages = false
+                                        }
+                                    } else {
+                                        targetFile.delete()
+                                        lastError = if (cancelRequested.get()) "Scan canceled"
+                                        else "Scanner returned an unsupported document stream."
+                                        pageDone = true
+                                        keepFetchingPages = false
+                                    }
+                                } else {
+                                    targetFile.delete()
+                                    pageDone = true
+                                    keepFetchingPages = false
+                                }
+                            }
+                            docResp.code == 503 -> {
+                                onProgress(
+                                    LiveScanFrame(
+                                        stripBitmap = null,
+                                        progressFraction = 0.02f,
+                                        pageAspectRatio = defaultAspect,
+                                        bytesReceived = 0L,
+                                        statusMessage = "Calibrating scanner lamp..."
+                                    )
+                                )
+                                delay(240L)
+                                lastError = "Scanner warming up..."
+                            }
+                            docResp.code == 404 && savedFiles.isNotEmpty() -> {
+                                // Standard eSCL end-of-job signal once all ADF sheets have been delivered
+                                targetFile.delete()
+                                pageDone = true
+                                keepFetchingPages = false
+                            }
+                            else -> {
+                                targetFile.delete()
+                                lastError = if (isAdfScan && docResp.code == 404) {
+                                    "No paper detected in the Automatic Document Feeder."
+                                } else {
+                                    "Failed reading scanned page (HTTP ${docResp.code})."
+                                }
+                                pageDone = true
+                                keepFetchingPages = false
                             }
                         }
-                    } else if (docResp.code == 503) {
-                        onProgress(
-                            LiveScanFrame(
-                                stripBitmap = null,
-                                progressFraction = 0.02f,
-                                pageAspectRatio = defaultAspect,
-                                bytesReceived = 0L,
-                                statusMessage = "Calibrating flatbed lamp..."
-                            )
-                        )
-                        delay(280L)
-                        lastError = "Scanner warming up..."
-                    } else {
-                        lastError = "Failed reading scanned page (HTTP ${docResp.code})."
-                        keepPolling = false
                     }
+                    attempt++
                 }
 
-                if (savedOk) {
-                    cleanupJobQuietly(client, resolvedJobUrl)
-                    return@withContext ScanOutcome.Success(destFile)
+                if (!pageDone) {
+                    targetFile.delete()
+                    keepFetchingPages = false
                 }
-                attempt++
             }
 
             cleanupJobQuietly(client, resolvedJobUrl)
             if (cancelRequested.get()) {
+                savedFiles.forEach { it.delete() }
                 destFile.delete()
                 ScanOutcome.Error("Scan canceled")
+            } else if (savedFiles.isNotEmpty()) {
+                ScanOutcome.Success(
+                    imageFile = savedFiles.first(),
+                    additionalFiles = savedFiles.drop(1)
+                )
             } else {
+                destFile.delete()
                 ScanOutcome.Error(lastError)
             }
         } catch (e: Exception) {
@@ -330,19 +526,112 @@ class EsclScannerClient(private val context: Context) {
         }
     }
 
+    private data class CreateJobResult(
+        val jobUrl: String? = null,
+        val error: ScanOutcome.Error? = null
+    )
+
+    private fun submitScanJobWithFallback(
+        client: okhttp3.OkHttpClient,
+        capabilities: ScannerCapabilities,
+        source: String,
+        colorMode: String,
+        dpi: Int,
+        width300: Int,
+        height300: Int,
+        intent: String?,
+        compressionFactor: Int?
+    ): CreateJobResult {
+        val hasOptionalTags = intent != null || compressionFactor != null
+        val primaryXml = buildScanSettingsXml(
+            source = source,
+            colorMode = colorMode,
+            dpi = dpi,
+            width300 = width300,
+            height300 = height300,
+            intent = intent,
+            compressionFactor = compressionFactor
+        )
+
+        val firstAttempt = executeCreateScanJob(client, capabilities.baseUrl, primaryXml)
+        if (firstAttempt.first != null || !hasOptionalTags) {
+            return CreateJobResult(jobUrl = firstAttempt.first, error = firstAttempt.second)
+        }
+
+        // If a strict eSCL firmware rejected optional Intent/CompressionFactor tags (e.g. HTTP 400),
+        // immediately fall back to the minimal baseline ScanSettings XML.
+        val code = firstAttempt.third
+        if (code == 400 || code == 409 || code == 415 || code == 422 || code == 500) {
+            val fallbackXml = buildScanSettingsXml(
+                source = source,
+                colorMode = colorMode,
+                dpi = dpi,
+                width300 = width300,
+                height300 = height300,
+                intent = null,
+                compressionFactor = null
+            )
+            val retry = executeCreateScanJob(client, capabilities.baseUrl, fallbackXml)
+            return CreateJobResult(jobUrl = retry.first, error = retry.second)
+        }
+
+        return CreateJobResult(jobUrl = null, error = firstAttempt.second)
+    }
+
+    private fun executeCreateScanJob(
+        client: okhttp3.OkHttpClient,
+        baseUrl: String,
+        xmlPayload: String
+    ): Triple<String?, ScanOutcome.Error?, Int> {
+        val req = Request.Builder()
+            .url("$baseUrl/ScanJobs")
+            .post(xmlPayload.toRequestBody("text/xml; charset=utf-8".toMediaType()))
+            .build()
+        val call = client.newCall(req)
+        activeDocumentCall = call
+        call.execute().use { resp ->
+            if (resp.code != 201 && !resp.isSuccessful) {
+                val reason = when (resp.code) {
+                    409 -> "Scanner is busy or finishing previous job. Try again in a moment."
+                    503 -> "Scanner unavailable — check scanner lid or paper feeder."
+                    else -> "Scanner rejected scan request (HTTP ${resp.code})."
+                }
+                return Triple(null, ScanOutcome.Error(reason), resp.code)
+            }
+            val loc = resp.header("Location")
+                ?: return Triple(null, ScanOutcome.Error("Scanner accepted job but returned no Location header."), resp.code)
+            return Triple(resolveJobLocation(baseUrl, loc), null, resp.code)
+        }
+    }
+
+    private fun selectHardwareIntent(capabilities: ScannerCapabilities, settings: ScanSettings): String? {
+        if (capabilities.supportedIntents.isEmpty()) return null
+        val candidates = if (settings.paperSize == ScanPaperSize.PHOTO_4X6) {
+            listOf("Photo", "TextAndGraphic", "Document")
+        } else {
+            listOf("TextAndGraphic", "Document")
+        }
+        for (preferred in candidates) {
+            val match = capabilities.supportedIntents.firstOrNull { it.equals(preferred, ignoreCase = true) }
+            if (match != null) return match
+        }
+        return null
+    }
+
     /**
-     * Reads 8 KB chunks from the scanner's HTTP stream straight into [destFile] with zero blocking
-     * while a companion coroutine decodes progressive JPEG scanlines every ~110 ms.
+     * Reads 32 KB chunks from the scanner's HTTP stream into a 64 KB buffered [destFile] stream
+     * while a companion coroutine decodes progressive JPEG scanlines from zero-copy buffer snapshots.
      */
     private suspend fun streamBodyWithProgressivePreview(
         inputStream: java.io.InputStream,
         destFile: File,
         defaultAspect: Float,
         applyBwFilter: Boolean,
+        pageLabelPrefix: String,
         onProgress: (LiveScanFrame) -> Unit
     ) = coroutineScope {
         val bufferLock = Any()
-        val liveBuffer = ByteArrayOutputStream(512 * 1024)
+        val liveBuffer = ProgressiveByteAccumulator()
         val streamFinished = AtomicBoolean(false)
 
         val previewJob = launch(Dispatchers.Default) {
@@ -351,11 +640,11 @@ class EsclScannerClient(private val context: Context) {
 
             while (isActive && !streamFinished.get() && !cancelRequested.get()) {
                 delay(110L)
-                val snapshot: ByteArray? = synchronized(bufferLock) {
-                    val curSize = liveBuffer.size()
-                    if (curSize >= lastDecodedSize + 2048 && curSize <= MAX_PREVIEW_BUFFER_BYTES) {
+                val snapshot: Pair<ByteArray, Int>? = synchronized(bufferLock) {
+                    val (arr, curSize) = liveBuffer.snapshot()
+                    if (curSize >= lastDecodedSize + 4096) {
                         lastDecodedSize = curSize
-                        liveBuffer.toByteArray()
+                        arr to curSize
                     } else {
                         null
                     }
@@ -363,10 +652,11 @@ class EsclScannerClient(private val context: Context) {
 
                 if (snapshot != null) {
                     val frame = ProgressiveScanDecoder.decodePartialPreview(
-                        prefixBytes = snapshot,
-                        length = snapshot.size,
+                        prefixBytes = snapshot.first,
+                        length = snapshot.second,
                         previousFraction = highestFraction,
-                        applyBwFilter = applyBwFilter
+                        applyBwFilter = applyBwFilter,
+                        statusPrefix = pageLabelPrefix
                     )
                     if (frame != null) {
                         highestFraction = frame.progressFraction
@@ -378,19 +668,17 @@ class EsclScannerClient(private val context: Context) {
 
         try {
             inputStream.use { input ->
-                FileOutputStream(destFile).use { fos ->
-                    val chunk = ByteArray(8 * 1024)
+                BufferedOutputStream(FileOutputStream(destFile), DISK_BUFFER_BYTES).use { bos ->
+                    val chunk = ByteArray(SOCKET_CHUNK_BYTES)
                     while (!cancelRequested.get()) {
                         val read = input.read(chunk)
                         if (read <= 0) break
-                        fos.write(chunk, 0, read)
+                        bos.write(chunk, 0, read)
                         synchronized(bufferLock) {
-                            if (liveBuffer.size() + read <= MAX_PREVIEW_BUFFER_BYTES) {
-                                liveBuffer.write(chunk, 0, read)
-                            }
+                            liveBuffer.append(chunk, 0, read)
                         }
                     }
-                    fos.flush()
+                    bos.flush()
                 }
             }
         } finally {
@@ -428,90 +716,5 @@ class EsclScannerClient(private val context: Context) {
             client.newCall(del).execute().close()
         } catch (_: Exception) {
         }
-    }
-
-    private fun buildScanSettingsXml(
-        source: String,
-        colorMode: String,
-        dpi: Int,
-        width300: Int,
-        height300: Int
-    ): String = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <scan:ScanSettings xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm" xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03">
-            <pwg:Version>2.0</pwg:Version>
-            <pwg:ScanRegions>
-                <pwg:ScanRegion>
-                    <pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>
-                    <pwg:XOffset>0</pwg:XOffset>
-                    <pwg:YOffset>0</pwg:YOffset>
-                    <pwg:Width>$width300</pwg:Width>
-                    <pwg:Height>$height300</pwg:Height>
-                </pwg:ScanRegion>
-            </pwg:ScanRegions>
-            <pwg:InputSource>$source</pwg:InputSource>
-            <pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>
-            <scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt>
-            <scan:ColorMode>$colorMode</scan:ColorMode>
-            <scan:XResolution>$dpi</scan:XResolution>
-            <scan:YResolution>$dpi</scan:YResolution>
-        </scan:ScanSettings>
-    """.trimIndent()
-
-    private fun parseCapabilities(baseUrl: String, xml: String, state: String): ScannerCapabilities {
-        var makeModel = ""
-        var serial = ""
-        var hasPlaten = false
-        var hasAdf = false
-        var maxWidth = 2550
-        var maxHeight = 3508
-        val resolutions = mutableSetOf<Int>()
-        val colorModes = mutableSetOf<String>()
-
-        try {
-            val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
-            val parser = factory.newPullParser()
-            parser.setInput(StringReader(xml))
-            var event = parser.eventType
-            var currentTag = ""
-            while (event != XmlPullParser.END_DOCUMENT) {
-                when (event) {
-                    XmlPullParser.START_TAG -> {
-                        currentTag = parser.name ?: ""
-                        if (currentTag.equals("Platen", true)) hasPlaten = true
-                        if (currentTag.equals("Adf", true)) hasAdf = true
-                    }
-                    XmlPullParser.TEXT -> {
-                        val txt = parser.text?.trim().orEmpty()
-                        if (txt.isNotEmpty()) {
-                            when {
-                                currentTag.equals("MakeAndModel", true) && makeModel.isEmpty() -> makeModel = txt
-                                currentTag.equals("SerialNumber", true) && serial.isEmpty() -> serial = txt
-                                currentTag.equals("MaxWidth", true) -> txt.toIntOrNull()?.let { maxWidth = maxOf(maxWidth, it) }
-                                currentTag.equals("MaxHeight", true) -> txt.toIntOrNull()?.let { maxHeight = maxOf(maxHeight, it) }
-                                currentTag.equals("XResolution", true) -> txt.toIntOrNull()?.let { resolutions.add(it) }
-                                currentTag.equals("ColorMode", true) -> colorModes.add(txt)
-                            }
-                        }
-                    }
-                    XmlPullParser.END_TAG -> currentTag = ""
-                }
-                event = parser.next()
-            }
-        } catch (_: Exception) {
-        }
-
-        return ScannerCapabilities(
-            baseUrl = baseUrl,
-            makeAndModel = makeModel,
-            serialNumber = serial,
-            hasPlaten = hasPlaten || !hasAdf,
-            hasAdf = hasAdf,
-            maxWidth300Dpi = maxWidth,
-            maxHeight300Dpi = maxHeight,
-            supportedResolutions = resolutions.sorted().ifEmpty { listOf(150, 200, 300, 600) },
-            supportedColorModes = colorModes.toList().ifEmpty { listOf("RGB24", "Grayscale8") },
-            scannerState = state
-        )
     }
 }
